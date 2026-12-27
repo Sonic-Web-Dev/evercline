@@ -58,6 +58,9 @@ export class BannerService {
 
 	private readonly validActionTypes: Set<string>
 
+	// Sessions (editor tabs) to refresh when banners change, besides the controller that owns this service
+	private readonly additionalSessions = new Set<Controller>()
+
 	private constructor(
 		private readonly controller: Controller,
 		private readonly hostInfo: HostInfo,
@@ -83,6 +86,17 @@ export class BannerService {
 			throw new Error("BannerService not initialized. Call BannerService.initialize(controller) first.")
 		}
 		return BannerService.instance
+	}
+
+	/**
+	 * Register another session whose webview should be refreshed when banners change.
+	 * @returns Function that removes the session
+	 */
+	public addSession(controller: Controller): () => void {
+		this.additionalSessions.add(controller)
+		return () => {
+			this.additionalSessions.delete(controller)
+		}
 	}
 
 	public static reset(): void {
@@ -339,9 +353,12 @@ export class BannerService {
 				)}`,
 			)
 
-			this.controller.postStateToWebview().catch((error) => {
-				Logger.error("Failed to post state to webview after fetching banners:", error)
-			})
+			// Banners are shared, so every session's webview gets the new list
+			for (const controller of [this.controller, ...this.additionalSessions]) {
+				controller.postStateToWebview().catch((error) => {
+					Logger.error("Failed to post state to webview after fetching banners:", error)
+				})
+			}
 
 			Logger.log(`[BannerService] Fetched ${banners.length} banner(s) at ${new Date(this.lastFetchTime).toISOString()}`)
 			return banners

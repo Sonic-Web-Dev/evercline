@@ -3,8 +3,9 @@ import * as path from "path"
 import { URI } from "vscode-uri"
 import { Logger } from "@/shared/services/Logger"
 import { isDirectory } from "@/utils/fs"
-import { asRelativePath } from "@/utils/path"
+import { asRelativePath, isLocatedInPath } from "@/utils/path"
 import { Controller } from ".."
+import { getSessionCwd } from "../session-cwd"
 
 /**
  * Converts a list of URIs to workspace-relative paths
@@ -12,11 +13,13 @@ import { Controller } from ".."
  * @param request The request containing URIs to convert
  * @returns Response with resolved relative paths
  */
-export async function getRelativePaths(_controller: Controller, request: RelativePathsRequest): Promise<RelativePaths> {
+export async function getRelativePaths(controller: Controller, request: RelativePathsRequest): Promise<RelativePaths> {
+	// A session with its own working directory resolves mentions against that directory
+	const sessionCwd = getSessionCwd(controller)
 	const result = []
 	for (const uriString of request.uris) {
 		try {
-			result.push(await getRelativePath(uriString))
+			result.push(await getRelativePath(uriString, sessionCwd))
 		} catch (error) {
 			Logger.error(`Error calculating relative path for ${uriString}:`, error)
 		}
@@ -24,9 +27,15 @@ export async function getRelativePaths(_controller: Controller, request: Relativ
 	return RelativePaths.create({ paths: result })
 }
 
-async function getRelativePath(uriString: string): Promise<string> {
+async function getRelativePath(uriString: string, sessionCwd?: string): Promise<string> {
 	const filePath = URI.parse(uriString, true).fsPath
-	const relativePath = await asRelativePath(filePath)
+	let relativePath: string
+	if (sessionCwd) {
+		// Paths outside the session's directory stay absolute and are rejected below
+		relativePath = isLocatedInPath(sessionCwd, filePath) ? path.relative(sessionCwd, filePath) : filePath
+	} else {
+		relativePath = await asRelativePath(filePath)
+	}
 
 	// If the path is still absolute, it's outside the workspace
 	if (path.isAbsolute(relativePath)) {

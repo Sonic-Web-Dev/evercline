@@ -43,6 +43,8 @@ type BuildArgs = {
 	say: (...args: any[]) => Promise<number | undefined>
 	cancelTask: () => Promise<void>
 	postStateToWebview: () => Promise<void>
+	/** Returns control to the webview of the session that owns the task; omit to notify every session */
+	relinquishControl?: () => void | Promise<void>
 
 	// initial state for single-root
 	initialConversationHistoryDeletedRange?: [number, number]
@@ -68,6 +70,7 @@ export function buildCheckpointManager(args: BuildArgs): ICheckpointManager {
 		say,
 		cancelTask,
 		postStateToWebview,
+		relinquishControl,
 		initialConversationHistoryDeletedRange,
 		initialCheckpointManagerErrorMessage,
 		stateManager,
@@ -96,6 +99,7 @@ export function buildCheckpointManager(args: BuildArgs): ICheckpointManager {
 			say,
 			cancelTask,
 			postStateToWebview,
+			relinquishControl,
 		},
 		{
 			conversationHistoryDeletedRange: initialConversationHistoryDeletedRange,

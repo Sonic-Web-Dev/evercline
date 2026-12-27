@@ -16,15 +16,27 @@ type DetectRoots = () => Promise<WorkspaceRoot[]>
  * emits telemetry, and handles fallback on error.
  *
  * The caller injects detectRoots to avoid tight coupling to Controller.
+ *
+ * @param sessionCwd Working directory of a session that has its own (an editor tab opened on a
+ * folder). The manager then has that directory as its only root, and nothing is persisted: the
+ * stored workspace roots describe the window's workspace, which other sessions and hooks read.
  */
 export async function setupWorkspaceManager({
 	stateManager,
 	detectRoots,
+	sessionCwd,
 }: {
 	stateManager: StateManager
 	historyItem?: HistoryItem
 	detectRoots: DetectRoots
+	sessionCwd?: string
 }): Promise<WorkspaceRootManager> {
+	if (sessionCwd) {
+		const manager = await WorkspaceRootManager.fromLegacyCwd(sessionCwd)
+		Logger.log(`[WorkspaceManager] Session working directory: ${sessionCwd}`)
+		return manager
+	}
+
 	const cwd = await getCwd(getDesktopDir())
 	const startTime = performance.now()
 	const multiRootEnabled = isMultiRootEnabled(stateManager)

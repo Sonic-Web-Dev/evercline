@@ -187,7 +187,7 @@ export class SearchFilesToolHandler implements IFullyManagedTool {
 			content: "",
 			regex: uiHelpers.removeClosingTag(block, "regex", regex),
 			filePattern: uiHelpers.removeClosingTag(block, "file_pattern", filePattern),
-			operationIsLocatedInWorkspace: await isLocatedInWorkspace(relPath),
+			operationIsLocatedInWorkspace: await isLocatedInWorkspace(relPath, config.cwd),
 		} satisfies ClineSayTool
 
 		const partialMessage = JSON.stringify(sharedMessageProps)
@@ -319,7 +319,7 @@ export class SearchFilesToolHandler implements IFullyManagedTool {
 			content: results,
 			regex: regex,
 			filePattern: filePattern,
-			operationIsLocatedInWorkspace: await isLocatedInWorkspace(parsedPath),
+			operationIsLocatedInWorkspace: await isLocatedInWorkspace(parsedPath, config.cwd),
 		} satisfies ClineSayTool
 
 		const completeMessage = JSON.stringify(sharedMessageProps)

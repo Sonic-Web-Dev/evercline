@@ -1,10 +1,10 @@
 import { Empty, EmptyRequest } from "@shared/proto/cline/common"
-import { Logger } from "@/shared/services/Logger"
 import { getRequestRegistry, StreamingResponseHandler } from "../grpc-handler"
 import { Controller } from "../index"
+import { SessionSubscriptions } from "../session-subscriptions"
 
-// Keep track of active chatButtonClicked subscriptions
-const activeChatButtonClickedSubscriptions = new Set<StreamingResponseHandler<Empty>>()
+// Keep track of active chatButtonClicked subscriptions, grouped by the session that opened them
+const activeChatButtonClickedSubscriptions = new SessionSubscriptions<Empty>("chatButtonClicked")
 
 /**
  * Subscribe to chatButtonClicked events
@@ -14,18 +14,13 @@ const activeChatButtonClickedSubscriptions = new Set<StreamingResponseHandler<Em
  * @param requestId The ID of the request (passed by the gRPC handler)
  */
 export async function subscribeToChatButtonClicked(
-	_controller: Controller,
+	controller: Controller,
 	_request: EmptyRequest,
 	responseStream: StreamingResponseHandler<Empty>,
 	requestId?: string,
 ): Promise<void> {
-	// Add this subscription to the active subscriptions
-	activeChatButtonClickedSubscriptions.add(responseStream)
-
-	// Register cleanup when the connection is closed
-	const cleanup = () => {
-		activeChatButtonClickedSubscriptions.delete(responseStream)
-	}
+	// Add this subscription to the active subscriptions; cleanup runs when the connection is closed
+	const cleanup = activeChatButtonClickedSubscriptions.add(controller, responseStream)
 
 	// Register the cleanup function with the request registry if we have a requestId
 	if (requestId) {
@@ -34,23 +29,16 @@ export async function subscribeToChatButtonClicked(
 }
 
 /**
- * Send a chatButtonClicked event to all active subscribers
+ * Remove every chatButtonClicked subscription held by a controller (called when its session is disposed)
  */
-export async function sendChatButtonClickedEvent(): Promise<void> {
-	// Send the event to all active subscribers
-	const promises = Array.from(activeChatButtonClickedSubscriptions).map(async (responseStream) => {
-		try {
-			const event = Empty.create({})
-			await responseStream(
-				event,
-				false, // Not the last message
-			)
-		} catch (error) {
-			Logger.error("Error sending chatButtonClicked event:", error)
-			// Remove the subscription if there was an error
-			activeChatButtonClickedSubscriptions.delete(responseStream)
-		}
-	})
+export function removeChatButtonClickedSubscriptions(controller: Controller): void {
+	activeChatButtonClickedSubscriptions.removeController(controller)
+}
 
-	await Promise.all(promises)
+/**
+ * Send a chatButtonClicked event to a session's subscribers
+ * @param controller The session whose webview should show the chat view; omit to send to every session
+ */
+export async function sendChatButtonClickedEvent(controller?: Controller): Promise<void> {
+	await activeChatButtonClickedSubscriptions.send(Empty.create({}), controller)
 }

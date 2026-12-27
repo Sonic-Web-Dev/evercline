@@ -1,6 +1,7 @@
 import { Empty } from "@shared/proto/cline/common"
 import { ResetStateRequest } from "@shared/proto/cline/state"
 import { resetGlobalState, resetWorkspaceState } from "@/core/storage/utils/state-helpers"
+import { WebviewProvider } from "@/core/webview"
 import { HostProvider } from "@/hosts/host-provider"
 import { ShowMessageType } from "@/shared/proto/host/window"
 import { Logger } from "@/shared/services/Logger"
@@ -40,7 +41,19 @@ export async function resetState(controller: Controller, request: ResetStateRequ
 		})
 		await controller.postStateToWebview()
 
-		await sendChatButtonClickedEvent()
+		// Global and workspace state are shared, so every other session must also show the reset values
+		for (const instance of WebviewProvider.getAllInstances()) {
+			if (instance.controller === controller) {
+				continue
+			}
+			try {
+				await instance.controller.postStateToWebview()
+			} catch (error) {
+				Logger.error(`Failed to refresh session ${instance.sessionId} after state reset:`, error)
+			}
+		}
+
+		await sendChatButtonClickedEvent(controller)
 
 		return Empty.create()
 	} catch (error) {

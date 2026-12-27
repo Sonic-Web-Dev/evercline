@@ -1,5 +1,7 @@
 import * as vscode from "vscode"
+import type { Controller } from "@/core/controller"
 import { sendAddToInputEvent } from "@/core/controller/ui/subscribeToAddToInput"
+import { WebviewProvider } from "@/core/webview"
 import { CommentReviewController, type OnReplyCallback, type ReviewComment } from "@/integrations/editor/CommentReviewController"
 import { ExtensionRegistryInfo } from "@/registry"
 import { Logger } from "@/shared/services/Logger"
@@ -413,7 +415,14 @@ ${conversation}
 
 Please continue helping the user with their question about this code.`
 
-		await sendAddToInputEvent(contextMessage)
+		// The comment thread is not tied to a session, so the text goes to the one the user last used
+		let targetController: Controller | undefined
+		try {
+			targetController = WebviewProvider.getLastActiveInstance().controller
+		} catch {
+			// No session exists yet; fall back to notifying every subscriber
+		}
+		await sendAddToInputEvent(contextMessage, targetController)
 	}
 
 	private getThreadKey(filePath: string, startLine: number, endLine: number): string {

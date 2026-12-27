@@ -11,7 +11,8 @@ export async function openMultiFileDiff(request: OpenMultiFileDiffRequest): Prom
 		request.title,
 		request.diffs.map((diff) => {
 			const file = vscode.Uri.file(diff.filePath || "")
-			const relativePath = path.relative(cwd, diff.filePath || "")
+			// A task may work in a directory other than the first workspace folder, so prefer the path it sends
+			const relativePath = diff.relativePath || path.relative(cwd, diff.filePath || "")
 			const left = diff.leftContent ?? ""
 			const right = diff.rightContent ?? ""
 			return [

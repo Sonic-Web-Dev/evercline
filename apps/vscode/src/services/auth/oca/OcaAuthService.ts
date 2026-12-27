@@ -236,13 +236,18 @@ export class OcaAuthService {
 		}
 	}
 
+	/**
+	 * @param controller The session subscribing, so its webview is refreshed on auth changes.
+	 * Defaults to the controller this service was initialized with.
+	 */
 	async subscribeToAuthStatusUpdate(
 		_request: EmptyRequest,
 		responseStream: StreamingResponseHandler<OcaAuthState>,
 		requestId?: string,
+		controller?: Controller,
 	): Promise<void> {
 		Logger.log("Subscribing to authStatusUpdate")
-		const ctrl = this.requireController()
+		const ctrl = controller ?? this.requireController()
 		if (!this._ocaAuthState) {
 			this._ocaAuthState = await this.requireProvider().getExistingAuthState(ctrl)
 			this._authenticated = !!this._ocaAuthState

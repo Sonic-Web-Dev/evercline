@@ -48,16 +48,39 @@ export const window = {
 		hide: () => {},
 		dispose: () => {},
 	}),
+	// Editor tabs (webview panels). Tests stub these to supply their own panel or picked folder.
+	createWebviewPanel: (_viewType: string, title: string, _showOptions: any, _options?: any) => ({
+		title,
+		iconPath: undefined as any,
+		active: true,
+		visible: true,
+		webview: {},
+		reveal: () => {},
+		dispose: () => {},
+	}),
+	registerWebviewPanelSerializer: (_viewType: string, _serializer: any) => ({
+		dispose: () => {},
+	}),
+	showOpenDialog: (_options?: any) => Promise.resolve(undefined as any[] | undefined),
 }
 
 export const commands = {
 	executeCommand: (_command: string, ..._args: any[]) => Promise.resolve(),
+	registerCommand: (_command: string, _callback: (...args: any[]) => any) => ({
+		dispose: () => {},
+	}),
 }
 
 export const Uri = {
 	file: (path: string) => ({ fsPath: path, toString: () => path }),
 	parse: (uri: string) => ({ fsPath: uri, toString: () => uri }),
+	joinPath: (base: { fsPath: string }, ...segments: string[]) => {
+		const joined = [base.fsPath, ...segments].join("/")
+		return { fsPath: joined, toString: () => joined }
+	},
 }
+
+export const ViewColumn = { Active: -1, Beside: -2, One: 1, Two: 2, Three: 3 }
 
 export const ExtensionContextMock = {}
 export const StatusBarAlignmentMock = { Left: 1, Right: 2 }

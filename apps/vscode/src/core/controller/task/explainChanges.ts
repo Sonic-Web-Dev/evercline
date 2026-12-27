@@ -26,7 +26,7 @@ import {
  */
 export async function explainChanges(controller: Controller, request: ExplainChangesRequest): Promise<Empty> {
 	const relinquishButton = () => {
-		sendRelinquishControlEvent()
+		sendRelinquishControlEvent(controller)
 	}
 
 	try {
@@ -246,7 +246,7 @@ export async function explainChanges(controller: Controller, request: ExplainCha
 			type: ShowMessageType.ERROR,
 			message: "Failed to explain changes: " + errorMessage,
 		})
-		sendRelinquishControlEvent()
+		sendRelinquishControlEvent(controller)
 		return Empty.create({})
 	}
 }

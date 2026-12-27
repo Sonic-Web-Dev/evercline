@@ -160,4 +160,33 @@ describe("Claude Code Integration", () => {
 			})
 		})
 	})
+
+	describe("working directory", () => {
+		beforeEach(() => {
+			os = "darwin"
+		})
+
+		// Runs Claude Code to completion and returns the directory its process was started in
+		const startedIn = async (cwd?: string) => {
+			const cProcess = runClaudeCode({
+				systemPrompt: "prompt",
+				messages: [],
+				modelId: "test",
+				path: scriptPath,
+				...(cwd ? { cwd } : {}),
+			})
+			for await (const _chunk of cProcess) {
+				// Drain the output so the process is started and cleaned up
+			}
+			return mockExeca.lastCall.args[2].cwd
+		}
+
+		it("starts the process in the directory it is given", async () => {
+			expect(await startedIn("/projects/api")).to.equal("/projects/api")
+		})
+
+		it("starts the process in the first workspace folder when no directory is given", async () => {
+			expect(await startedIn()).to.equal(path.resolve("./"))
+		})
+	})
 })

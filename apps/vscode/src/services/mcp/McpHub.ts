@@ -84,8 +84,12 @@ export class McpHub {
 		timestamp: number
 	}> = []
 
-	// Callback for sending notifications to active task
-	private notificationCallback?: (serverName: string, level: string, message: string) => void
+	// Callbacks for sending notifications to running tasks, keyed by the owner that registered them.
+	// Several sessions can share one hub, so each task registers under its own id.
+	private notificationCallbacks = new Map<string, (serverName: string, level: string, message: string) => void>()
+	// Owners with a tool call in flight: server name -> owner id -> number of calls
+	private activeToolCallOwners = new Map<string, Map<string, number>>()
+	private static readonly DEFAULT_NOTIFICATION_OWNER = "default"
 
 	constructor(
 		getMcpServersPath: () => Promise<string>,
@@ -664,10 +668,18 @@ export class McpHub {
 					// Format the message
 					const message = logger ? `[${logger}] ${data}` : data
 
-					// Send notification directly to active task if callback is set
-					if (this.notificationCallback) {
+					// Send notification directly to the tasks it belongs to, if any registered a callback
+					const callbacks = this.getNotificationCallbacksFor(name)
+					if (callbacks.length > 0) {
 						//Logger.log(`[MCP Debug] Sending notification to active task: ${message}`)
-						this.notificationCallback(name, level, message)
+						for (const callback of callbacks) {
+							try {
+								callback(name, level, message)
+							} catch (error) {
+								// One task failing to show a notification must not stop the others
+								Logger.error(`Failed to deliver MCP notification from ${name}:`, error)
+							}
+						}
 					} else {
 						// Fallback: store for later retrieval
 						//Logger.log(`[MCP Debug] No active task, storing notification: ${message}`)
@@ -1414,6 +1426,8 @@ export class McpHub {
 			toolArguments ? Object.keys(toolArguments) : undefined,
 		)
 
+		// Notifications the server sends during this call belong to the calling task
+		this.beginToolCall(serverName, ulid)
 		try {
 			const result = await this.requestWithAuthentication(connection, () =>
 				connection.client.request(
@@ -1454,7 +1468,54 @@ export class McpHub {
 				toolArguments ? Object.keys(toolArguments) : undefined,
 			)
 			throw error
+		} finally {
+			this.endToolCall(serverName, ulid)
 		}
+	}
+
+	private beginToolCall(serverName: string, ownerId: string): void {
+		// Tests build the hub without running field initialisers, so the map may not exist yet
+		this.activeToolCallOwners ??= new Map()
+		let owners = this.activeToolCallOwners.get(serverName)
+		if (!owners) {
+			owners = new Map()
+			this.activeToolCallOwners.set(serverName, owners)
+		}
+		owners.set(ownerId, (owners.get(ownerId) ?? 0) + 1)
+	}
+
+	private endToolCall(serverName: string, ownerId: string): void {
+		const owners = this.activeToolCallOwners?.get(serverName)
+		if (!owners) {
+			return
+		}
+		const remaining = (owners.get(ownerId) ?? 0) - 1
+		if (remaining > 0) {
+			owners.set(ownerId, remaining)
+			return
+		}
+		owners.delete(ownerId)
+		if (owners.size === 0) {
+			this.activeToolCallOwners.delete(serverName)
+		}
+	}
+
+	/**
+	 * Callbacks that should receive a notification from the given server.
+	 * Tasks with a tool call in flight on that server get it; when none of them registered a
+	 * callback, every registered task gets it, since the sender cannot be attributed.
+	 */
+	private getNotificationCallbacksFor(serverName: string): Array<(serverName: string, level: string, message: string) => void> {
+		const owners = this.activeToolCallOwners?.get(serverName)
+		if (owners) {
+			const callbacks = [...owners.keys()]
+				.map((ownerId) => this.notificationCallbacks?.get(ownerId))
+				.filter((callback): callback is (serverName: string, level: string, message: string) => void => !!callback)
+			if (callbacks.length > 0) {
+				return callbacks
+			}
+		}
+		return [...(this.notificationCallbacks?.values() ?? [])]
 	}
 
 	/**
@@ -1614,17 +1675,24 @@ export class McpHub {
 	/**
 	 * Set the notification callback for real-time notifications
 	 * @param callback Function to call when notifications arrive
+	 * @param ownerId Id of the task registering the callback (the id it passes to callTool).
+	 * Each owner has one callback, so tasks in different sessions do not replace each other's.
 	 */
-	setNotificationCallback(callback: (serverName: string, level: string, message: string) => void): void {
-		this.notificationCallback = callback
+	setNotificationCallback(
+		callback: (serverName: string, level: string, message: string) => void,
+		ownerId: string = McpHub.DEFAULT_NOTIFICATION_OWNER,
+	): void {
+		this.notificationCallbacks ??= new Map()
+		this.notificationCallbacks.set(ownerId, callback)
 		//Logger.log("[MCP Debug] Notification callback set")
 	}
 
 	/**
 	 * Clear the notification callback
+	 * @param ownerId Id the callback was registered under
 	 */
-	clearNotificationCallback(): void {
-		this.notificationCallback = undefined
+	clearNotificationCallback(ownerId: string = McpHub.DEFAULT_NOTIFICATION_OWNER): void {
+		this.notificationCallbacks?.delete(ownerId)
 		//Logger.log("[MCP Debug] Notification callback cleared")
 	}
 

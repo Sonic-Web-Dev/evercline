@@ -15,6 +15,7 @@ import { McpDisplayMode } from "./McpDisplayMode"
 import { ClineMessageModelInfo } from "./messages"
 import { OnboardingModelGroup } from "./proto/cline/state"
 import { Mode } from "./storage/types"
+import type { TabRestoreState } from "./TabRestoreState"
 import { TelemetrySetting } from "./TelemetrySetting"
 import { UserInfo } from "./UserInfo"
 // webview will hold state
@@ -118,6 +119,18 @@ export interface ExtensionState {
 	banners?: BannerCardData[]
 	welcomeBanners?: BannerCardData[]
 	openAiCodexIsAuthenticated?: boolean
+	/** True when this webview is an editor tab session with its own mode and model selection. */
+	isTabSession?: boolean
+	/**
+	 * Model settings this tab overrides (API configuration keys). Empty or undefined when the
+	 * session follows the project and global model.
+	 */
+	sessionModelOverrideKeys?: string[]
+	/**
+	 * Only set for an editor tab session. The webview saves it as its webview state so the tab
+	 * can be restored after a window reload.
+	 */
+	tabRestoreState?: TabRestoreState
 }
 
 export interface ClineMessage {

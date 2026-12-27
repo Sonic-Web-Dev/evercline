@@ -2,6 +2,7 @@ import { CheckoutBranchRequest, WorktreeResult } from "@shared/proto/cline/workt
 import { getWorkspacePath } from "@utils/path"
 import { simpleGit } from "simple-git"
 import { Controller } from ".."
+import { getSessionCwd } from "../session-cwd"
 
 /**
  * Checks out a branch in the current worktree (git checkout)
@@ -9,8 +10,9 @@ import { Controller } from ".."
  * @param request The checkout branch request containing the branch name
  * @returns WorktreeResult indicating success or failure
  */
-export async function checkoutBranch(_controller: Controller, request: CheckoutBranchRequest): Promise<WorktreeResult> {
-	const cwd = await getWorkspacePath()
+export async function checkoutBranch(controller: Controller, request: CheckoutBranchRequest): Promise<WorktreeResult> {
+	// A session with its own working directory manages the repository in that directory
+	const cwd = getSessionCwd(controller) || (await getWorkspacePath())
 	if (!cwd) {
 		return WorktreeResult.create({
 			success: false,

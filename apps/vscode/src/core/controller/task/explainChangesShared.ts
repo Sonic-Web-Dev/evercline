@@ -59,6 +59,7 @@ export async function openDiffView(title: string, changedFiles: ChangedFile[]): 
 		title,
 		diffs: changedFiles.map((file) => ({
 			filePath: file.absolutePath,
+			relativePath: file.relativePath,
 			leftContent: file.before,
 			rightContent: file.after,
 		})),

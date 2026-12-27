@@ -5,6 +5,7 @@ import { CommandContext, Empty } from "@/shared/proto/index.cline"
 import { ShowMessageType } from "@/shared/proto/index.host"
 import { Logger } from "@/shared/services/Logger"
 import { Controller } from "../index"
+import { getSessionCwd } from "../session-cwd"
 
 export async function explainWithCline(
 	controller: Controller,
@@ -20,7 +21,8 @@ export async function explainWithCline(
 	}
 
 	const filePath = request.filePath || ""
-	const fileMention = await getFileMentionFromPath(filePath)
+	// A session with its own working directory writes paths relative to that directory
+	const fileMention = await getFileMentionFromPath(filePath, getSessionCwd(controller))
 	let prompt = `Explain the following code from ${fileMention}:
 \`\`\`${request.language}\n${request.selectedText}\n\`\`\``
 

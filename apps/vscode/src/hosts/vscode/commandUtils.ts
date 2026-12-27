@@ -55,7 +55,7 @@ export async function getContextForCommand(
 	vscodeDiagnostics?: vscode.Diagnostic[],
 	options?: {
 		/**
-		 * When true, the editor keeps focus when showing the sidebar webview.
+		 * When true, the editor keeps focus when showing the webview.
 		 * Use this for non-interruptive flows (e.g. copy terminal output to Cline).
 		 */
 		preserveEditorFocus?: boolean
@@ -100,8 +100,14 @@ export async function getContextForCommand(
 	return { controller, commandContext }
 }
 
+/**
+ * Shows the session the user last used (an editor tab if one was active, otherwise the sidebar)
+ * and returns it, so the caller acts on the same session that was revealed.
+ */
 export async function showWebview(preserveEditorFocus: boolean = true): Promise<WebviewProvider> {
+	// Resolve the target first: revealing a webview can change which session counts as last active
+	const target = WebviewProvider.getLastActiveInstance()
 	await vscode.commands.executeCommand(ExtensionRegistryInfo.commands.FocusChatInput, preserveEditorFocus)
 
-	return WebviewProvider.getInstance()
+	return target
 }

@@ -4,6 +4,7 @@ import { getAvailableBranches as getAvailableBranchesUtil } from "@utils/git-wor
 import { getWorkspacePath } from "@utils/path"
 import { Logger } from "@/shared/services/Logger"
 import { Controller } from ".."
+import { getSessionCwd } from "../session-cwd"
 
 /**
  * Gets available branches for creating worktrees
@@ -11,8 +12,9 @@ import { Controller } from ".."
  * @param request Empty request
  * @returns BranchList containing local and remote branches
  */
-export async function getAvailableBranches(_controller: Controller, _request: EmptyRequest): Promise<BranchList> {
-	const cwd = await getWorkspacePath()
+export async function getAvailableBranches(controller: Controller, _request: EmptyRequest): Promise<BranchList> {
+	// A session with its own working directory manages the repository in that directory
+	const cwd = getSessionCwd(controller) || (await getWorkspacePath())
 	if (!cwd) {
 		return BranchList.create({
 			localBranches: [],

@@ -104,6 +104,9 @@ message ContentDiff {
   optional string file_path = 1;
   optional string left_content = 2;
   optional string right_content = 3;
+  // The file path relative to the working directory of the task that produced the diff.
+  // When unset, the host uses the path relative to its first workspace folder.
+  optional string relative_path = 4;
 }
 
 message OpenMultiFileDiffResponse {}

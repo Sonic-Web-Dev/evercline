@@ -9,7 +9,7 @@ export function createClineAPI(sidebarController: Controller): ClineAPI {
 			await sidebarController.clearTask()
 			await sidebarController.postStateToWebview()
 
-			await sendChatButtonClickedEvent()
+			await sendChatButtonClickedEvent(sidebarController)
 			await sidebarController.initTask(task, images)
 		},
 

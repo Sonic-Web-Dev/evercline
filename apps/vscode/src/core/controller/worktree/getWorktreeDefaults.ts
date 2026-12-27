@@ -4,6 +4,7 @@ import { getWorkspacePath } from "@utils/path"
 import path from "path"
 import { getDocumentsPath } from "@/core/storage/disk"
 import { Controller } from ".."
+import { getSessionCwd } from "../session-cwd"
 
 /**
  * Generates a random suffix for worktree names
@@ -24,7 +25,7 @@ function generateRandomSuffix(): string {
  * @param request Empty request
  * @returns WorktreeDefaults with suggested branch name and path
  */
-export async function getWorktreeDefaults(_controller: Controller, _request: EmptyRequest): Promise<WorktreeDefaults> {
+export async function getWorktreeDefaults(controller: Controller, _request: EmptyRequest): Promise<WorktreeDefaults> {
 	const suffix = generateRandomSuffix()
 
 	// Generate suggested branch name
@@ -32,7 +33,8 @@ export async function getWorktreeDefaults(_controller: Controller, _request: Emp
 
 	// Generate suggested path in Documents/Cline/Worktrees/<project-name>-<suffix>
 	const documentsPath = await getDocumentsPath()
-	const cwd = await getWorkspacePath()
+	// A session with its own working directory manages the repository in that directory
+	const cwd = getSessionCwd(controller) || (await getWorkspacePath())
 
 	// Get project name from workspace path
 	let projectName = "project"

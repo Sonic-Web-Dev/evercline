@@ -1,10 +1,10 @@
 import { Empty, EmptyRequest } from "@shared/proto/cline/common"
-import { Logger } from "@/shared/services/Logger"
 import { getRequestRegistry, StreamingResponseHandler } from "../grpc-handler"
 import { Controller } from "../index"
+import { SessionSubscriptions } from "../session-subscriptions"
 
-// Keep track of active subscriptions
-const activeRelinquishControlSubscriptions = new Set<StreamingResponseHandler<Empty>>()
+// Keep track of active subscriptions, grouped by the session that opened them
+const activeRelinquishControlSubscriptions = new SessionSubscriptions<Empty>("relinquish control")
 
 /**
  * Subscribe to relinquish control events
@@ -14,18 +14,13 @@ const activeRelinquishControlSubscriptions = new Set<StreamingResponseHandler<Em
  * @param requestId The ID of the request (passed by the gRPC handler)
  */
 export async function subscribeToRelinquishControl(
-	_controller: Controller,
+	controller: Controller,
 	_request: EmptyRequest,
 	responseStream: StreamingResponseHandler<Empty>,
 	requestId?: string,
 ): Promise<void> {
-	// Add this subscription to the active subscriptions
-	activeRelinquishControlSubscriptions.add(responseStream)
-
-	// Register cleanup when the connection is closed
-	const cleanup = () => {
-		activeRelinquishControlSubscriptions.delete(responseStream)
-	}
+	// Add this subscription to the active subscriptions; cleanup runs when the connection is closed
+	const cleanup = activeRelinquishControlSubscriptions.add(controller, responseStream)
 
 	// Register the cleanup function with the request registry if we have a requestId
 	if (requestId) {
@@ -34,23 +29,16 @@ export async function subscribeToRelinquishControl(
 }
 
 /**
- * Send a relinquish control event to all active subscribers
+ * Remove every relinquish control subscription held by a controller (called when its session is disposed)
  */
-export async function sendRelinquishControlEvent(): Promise<void> {
-	// Send the event to all active subscribers
-	const promises = Array.from(activeRelinquishControlSubscriptions).map(async (responseStream) => {
-		try {
-			const event = Empty.create({})
-			await responseStream(
-				event,
-				false, // Not the last message
-			)
-		} catch (error) {
-			Logger.error("Error sending relinquish control event:", error)
-			// Remove the subscription if there was an error
-			activeRelinquishControlSubscriptions.delete(responseStream)
-		}
-	})
+export function removeRelinquishControlSubscriptions(controller: Controller): void {
+	activeRelinquishControlSubscriptions.removeController(controller)
+}
 
-	await Promise.all(promises)
+/**
+ * Send a relinquish control event to a session's subscribers
+ * @param controller The session whose webview should regain control; omit to send to every session
+ */
+export async function sendRelinquishControlEvent(controller?: Controller): Promise<void> {
+	await activeRelinquishControlSubscriptions.send(Empty.create({}), controller)
 }

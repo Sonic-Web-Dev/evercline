@@ -3,6 +3,7 @@ import { getWorkspacePath } from "@utils/path"
 import * as fs from "fs/promises"
 import * as path from "path"
 import { Controller } from ".."
+import { getSessionCwd } from "../session-cwd"
 
 /**
  * Creates a .worktreeinclude file with the provided content
@@ -11,10 +12,11 @@ import { Controller } from ".."
  * @returns WorktreeResult with success status
  */
 export async function createWorktreeInclude(
-	_controller: Controller,
+	controller: Controller,
 	request: CreateWorktreeIncludeRequest,
 ): Promise<WorktreeResult> {
-	const cwd = await getWorkspacePath()
+	// A session with its own working directory manages the repository in that directory
+	const cwd = getSessionCwd(controller) || (await getWorkspacePath())
 	if (!cwd) {
 		return WorktreeResult.create({
 			success: false,

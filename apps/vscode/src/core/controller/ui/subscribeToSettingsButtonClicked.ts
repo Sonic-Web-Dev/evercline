@@ -1,10 +1,10 @@
 import { Empty, EmptyRequest } from "@shared/proto/cline/common"
-import { Logger } from "@/shared/services/Logger"
 import { getRequestRegistry, StreamingResponseHandler } from "../grpc-handler"
 import type { Controller } from "../index"
+import { SessionSubscriptions } from "../session-subscriptions"
 
-// Keep track of active settings button clicked subscriptions
-const activeSettingsButtonClickedSubscriptions = new Set<StreamingResponseHandler<Empty>>()
+// Keep track of active settings button clicked subscriptions, grouped by the session that opened them
+const activeSettingsButtonClickedSubscriptions = new SessionSubscriptions<Empty>("settings button clicked")
 
 /**
  * Subscribe to settings button clicked events
@@ -14,18 +14,13 @@ const activeSettingsButtonClickedSubscriptions = new Set<StreamingResponseHandle
  * @param requestId The ID of the request (passed by the gRPC handler)
  */
 export async function subscribeToSettingsButtonClicked(
-	_controller: Controller,
+	controller: Controller,
 	_request: EmptyRequest,
 	responseStream: StreamingResponseHandler<Empty>,
 	requestId?: string,
 ): Promise<void> {
-	// Add this subscription to the active subscriptions
-	activeSettingsButtonClickedSubscriptions.add(responseStream)
-
-	// Register cleanup when the connection is closed
-	const cleanup = () => {
-		activeSettingsButtonClickedSubscriptions.delete(responseStream)
-	}
+	// Add this subscription to the active subscriptions; cleanup runs when the connection is closed
+	const cleanup = activeSettingsButtonClickedSubscriptions.add(controller, responseStream)
 
 	// Register the cleanup function with the request registry if we have a requestId
 	if (requestId) {
@@ -34,19 +29,16 @@ export async function subscribeToSettingsButtonClicked(
 }
 
 /**
- * Send a settings button clicked event to all active subscribers
+ * Remove every settings button clicked subscription held by a controller (called when its session is disposed)
  */
-export async function sendSettingsButtonClickedEvent(): Promise<void> {
-	// Send the event to all active subscribers
-	const promises = Array.from(activeSettingsButtonClickedSubscriptions).map(async (responseStream) => {
-		try {
-			const event = Empty.create({})
-			await responseStream(event, false) // Not the last message
-		} catch (error) {
-			Logger.error("Error sending settings button clicked event:", error)
-			activeSettingsButtonClickedSubscriptions.delete(responseStream)
-		}
-	})
+export function removeSettingsButtonClickedSubscriptions(controller: Controller): void {
+	activeSettingsButtonClickedSubscriptions.removeController(controller)
+}
 
-	await Promise.all(promises)
+/**
+ * Send a settings button clicked event to a session's subscribers
+ * @param controller The session whose webview should show the settings view; omit to send to every session
+ */
+export async function sendSettingsButtonClickedEvent(controller?: Controller): Promise<void> {
+	await activeSettingsButtonClickedSubscriptions.send(Empty.create({}), controller)
 }

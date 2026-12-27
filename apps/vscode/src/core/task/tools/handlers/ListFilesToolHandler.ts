@@ -39,7 +39,7 @@ export class ListFilesToolHandler implements IFullyManagedTool {
 			tool: recursive ? "listFilesRecursive" : "listFilesTopLevel",
 			path: getReadablePath(config.cwd, uiHelpers.removeClosingTag(block, "path", relPath)),
 			content: "",
-			operationIsLocatedInWorkspace: await isLocatedInWorkspace(relPath),
+			operationIsLocatedInWorkspace: await isLocatedInWorkspace(relPath, config.cwd),
 		}
 
 		const partialMessage = JSON.stringify(sharedMessageProps)
@@ -124,7 +124,7 @@ export class ListFilesToolHandler implements IFullyManagedTool {
 			tool: recursive ? "listFilesRecursive" : "listFilesTopLevel",
 			path: getReadablePath(config.cwd, displayPath),
 			content: result,
-			operationIsLocatedInWorkspace: await isLocatedInWorkspace(relDirPath!),
+			operationIsLocatedInWorkspace: await isLocatedInWorkspace(relDirPath!, config.cwd),
 		}
 
 		const completeMessage = JSON.stringify(sharedMessageProps)

@@ -161,7 +161,7 @@ export class ReadFileToolHandler implements IFullyManagedTool {
 			tool: "readFile",
 			path: getReadablePath(config.cwd, uiHelpers.removeClosingTag(block, "path", relPath)),
 			content: undefined,
-			operationIsLocatedInWorkspace: await isLocatedInWorkspace(relPath),
+			operationIsLocatedInWorkspace: await isLocatedInWorkspace(relPath, config.cwd),
 		}
 
 		const partialMessage = JSON.stringify(sharedMessageProps)
@@ -219,7 +219,7 @@ export class ReadFileToolHandler implements IFullyManagedTool {
 			tool: "readFile",
 			path: getReadablePath(config.cwd, displayPath),
 			content: absolutePath,
-			operationIsLocatedInWorkspace: await isLocatedInWorkspace(relPath!),
+			operationIsLocatedInWorkspace: await isLocatedInWorkspace(relPath!, config.cwd),
 		} satisfies ClineSayTool
 
 		const completeMessage = JSON.stringify(sharedMessageProps)

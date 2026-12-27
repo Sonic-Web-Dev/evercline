@@ -20,6 +20,7 @@ import {
 	refreshExternalRulesToggles,
 } from "@core/context/instructions/user-instructions/external-rules"
 import { sendPartialMessageEvent } from "@core/controller/ui/subscribeToPartialMessage"
+import { sendRelinquishControlEvent } from "@core/controller/ui/subscribeToRelinquishControl"
 import { getHookModelContext } from "@core/hooks/hook-model-context"
 import { getHooksEnabledSafe } from "@core/hooks/hooks-utils"
 import * as NotificationHook from "@core/hooks/notification-hook"
@@ -355,12 +356,8 @@ export class Task {
 		// edits in the background without stealing user's editor's focus.
 		const backgroundEditEnabled = this.stateManager.getGlobalSettingsKey("backgroundEditEnabled")
 		this.diffViewProvider = backgroundEditEnabled ? new FileEditProvider() : HostProvider.get().createDiffViewProvider()
-
-		// Set up MCP notification callback for real-time notifications
-		this.mcpHub.setNotificationCallback(async (serverName: string, _level: string, message: string) => {
-			// Display notification in chat immediately
-			await this.say("mcp_notification", `[${serverName}] ${message}`)
-		})
+		// Edited files are resolved against this task's working directory, not the first workspace folder
+		this.diffViewProvider.setWorkingDirectory(cwd)
 
 		this.taskId = taskId
 
@@ -378,16 +375,25 @@ export class Task {
 			throw new Error("Either historyItem or task/images must be provided")
 		}
 
+		// Set up MCP notification callback for real-time notifications.
+		// Registered under this task's ulid (the id passed to callTool) so tasks in other
+		// sessions sharing the hub keep their own callbacks.
+		this.mcpHub.setNotificationCallback(async (serverName: string, _level: string, message: string) => {
+			// Display notification in chat immediately
+			await this.say("mcp_notification", `[${serverName}] ${message}`)
+		}, this.ulid)
+
 		this.messageStateHandler = new MessageStateHandler({
 			taskId: this.taskId,
 			ulid: this.ulid,
 			taskState: this.taskState,
 			taskIsFavorited: this.taskIsFavorited,
 			updateTaskHistory: this.updateTaskHistory,
+			cwd,
 		})
 
 		// Initialize context trackers
-		this.fileContextTracker = new FileContextTracker(controller, this.taskId)
+		this.fileContextTracker = new FileContextTracker(controller, this.taskId, cwd)
 		this.modelContextTracker = new ModelContextTracker(this.taskId)
 		this.environmentContextTracker = new EnvironmentContextTracker(this.taskId)
 
@@ -428,6 +434,8 @@ export class Task {
 					say: this.say.bind(this),
 					cancelTask: this.cancelTask,
 					postStateToWebview: this.postStateToWebview,
+					// Checkpoint operations hand control back to this session's webview only
+					relinquishControl: () => sendRelinquishControlEvent(this.controller),
 					initialConversationHistoryDeletedRange: this.taskState.conversationHistoryDeletedRange,
 					initialCheckpointManagerErrorMessage: this.taskState.checkpointManagerErrorMessage,
 					stateManager: this.stateManager,
@@ -713,7 +721,7 @@ export class Task {
 						// await this.saveClineMessagesAndUpdateHistory()
 						// await this.postStateToWebview()
 						const protoMessage = convertClineMessageToProto(lastMessage)
-						await sendPartialMessageEvent(protoMessage)
+						await sendPartialMessageEvent(protoMessage, this.controller)
 						throw new Error("Current ask promise was ignored 1")
 					}
 					// this is a new partial message, so add it with partial state
@@ -761,7 +769,7 @@ export class Task {
 					})
 					// await this.postStateToWebview()
 					const protoMessage = convertClineMessageToProto(lastMessage)
-					await sendPartialMessageEvent(protoMessage)
+					await sendPartialMessageEvent(protoMessage, this.controller)
 				} else {
 					// this is a new partial=false message, so add it like normal
 					this.taskState.askResponse = undefined
@@ -956,7 +964,7 @@ export class Task {
 					})
 
 					const protoMessage = convertClineMessageToProto(lastMessage)
-					await sendPartialMessageEvent(protoMessage)
+					await sendPartialMessageEvent(protoMessage, this.controller)
 					return undefined
 				}
 				// this is a new partial message, so add it with partial state
@@ -990,7 +998,7 @@ export class Task {
 
 				// await this.postStateToWebview()
 				const protoMessage = convertClineMessageToProto(lastMessage)
-				await sendPartialMessageEvent(protoMessage) // more performant than an entire postStateToWebview
+				await sendPartialMessageEvent(protoMessage, this.controller) // more performant than an entire postStateToWebview
 				return undefined
 			}
 			// this is a new partial=false message, so add it like normal
@@ -1770,8 +1778,8 @@ export class Task {
 			// need to await for when we want to make sure directories/files are reverted before
 			// re-starting the task from a checkpoint
 			await this.diffViewProvider.revertChanges()
-			// Clear the notification callback when task is aborted
-			this.mcpHub.clearNotificationCallback()
+			// Clear this task's notification callback when task is aborted
+			this.mcpHub.clearNotificationCallback(this.ulid)
 			if (this.FocusChainManager) {
 				this.FocusChainManager.dispose()
 			}
@@ -2976,7 +2984,7 @@ export class Task {
 				})
 				const completedReasoning = this.messageStateHandler.getClineMessages()[pendingReasoningIndex]
 				if (completedReasoning) {
-					await sendPartialMessageEvent(convertClineMessageToProto(completedReasoning))
+					await sendPartialMessageEvent(convertClineMessageToProto(completedReasoning), this.controller)
 				}
 				return true
 			}
@@ -3649,7 +3657,7 @@ export class Task {
 			lastMessage.partial = false
 			await this.messageStateHandler.saveClineMessagesAndUpdateHistory()
 			const protoMessage = convertClineMessageToProto(lastMessage)
-			await sendPartialMessageEvent(protoMessage)
+			await sendPartialMessageEvent(protoMessage, this.controller)
 		}
 
 		this.taskState.assistantMessageContent = [...textBlocks, ...toolBlocks]

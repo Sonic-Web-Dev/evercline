@@ -13,6 +13,8 @@ type ClaudeCodeOptions = {
 	systemPrompt: string
 	messages: Anthropic.Messages.MessageParam[]
 	path?: string
+	// Directory to run Claude Code in. Defaults to the first workspace folder.
+	cwd?: string
 	modelId: string
 	thinkingBudgetTokens?: number
 	shouldUseFile?: boolean
@@ -42,7 +44,7 @@ export async function* runClaudeCode(options: ClaudeCodeOptions): AsyncGenerator
 		options.shouldUseFile = true
 	}
 
-	const cProcess = runProcess(options, await getCwd())
+	const cProcess = runProcess(options, options.cwd || (await getCwd()))
 
 	const rl = readline.createInterface({
 		input: cProcess.stdout,

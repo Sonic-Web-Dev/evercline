@@ -376,6 +376,7 @@ function createHandlerForProvider(
 			return new ClaudeCodeHandler({
 				onRetryAttempt: options.onRetryAttempt,
 				claudeCodePath: options.claudeCodePath,
+				cwd: options.cwd,
 				apiModelId: mode === "plan" ? options.planModeApiModelId : options.actModeApiModelId,
 				thinkingBudgetTokens:
 					mode === "plan" ? options.planModeThinkingBudgetTokens : options.actModeThinkingBudgetTokens,

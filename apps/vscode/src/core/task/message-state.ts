@@ -43,6 +43,8 @@ interface MessageStateHandlerParams {
 	updateTaskHistory: (historyItem: HistoryItem) => Promise<HistoryItem[]>
 	taskState: TaskState
 	checkpointManagerErrorMessage?: string
+	/** The task's working directory. When omitted, the first workspace folder is recorded in task history. */
+	cwd?: string
 }
 
 export class MessageStateHandler extends EventEmitter<MessageStateHandlerEvents> {
@@ -54,6 +56,7 @@ export class MessageStateHandler extends EventEmitter<MessageStateHandlerEvents>
 	private taskId: string
 	private ulid: string
 	private taskState: TaskState
+	private readonly cwd?: string
 
 	// Mutex to prevent concurrent state modifications (RC-4)
 	// Protects against data loss from race conditions when multiple
@@ -68,6 +71,7 @@ export class MessageStateHandler extends EventEmitter<MessageStateHandlerEvents>
 		this.taskState = params.taskState
 		this.taskIsFavorited = params.taskIsFavorited ?? false
 		this.updateTaskHistory = params.updateTaskHistory
+		this.cwd = params.cwd || undefined
 	}
 
 	/**
@@ -141,7 +145,7 @@ export class MessageStateHandler extends EventEmitter<MessageStateHandlerEvents>
 			} catch (error) {
 				Logger.error("Failed to get task directory size:", taskDir, error)
 			}
-			const cwd = await getCwd(getDesktopDir())
+			const cwd = this.cwd || (await getCwd(getDesktopDir()))
 			await this.updateTaskHistory({
 				id: this.taskId,
 				ulid: this.ulid,

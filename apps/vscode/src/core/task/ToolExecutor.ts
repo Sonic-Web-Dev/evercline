@@ -126,7 +126,8 @@ export class ToolExecutor {
 		// Optional: reports a command that would leave the interactive shell waiting for more input
 		private getIncompleteCommandError?: (command: string) => string | undefined,
 	) {
-		this.autoApprover = new AutoApprove(this.stateManager)
+		// The task's working directory decides which paths count as local for auto-approval
+		this.autoApprover = new AutoApprove(this.stateManager, this.cwd)
 
 		// Initialize the coordinator and register all tool handlers
 		this.coordinator = new ToolExecutorCoordinator()

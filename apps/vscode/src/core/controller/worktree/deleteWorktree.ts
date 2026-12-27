@@ -8,6 +8,7 @@ import { HostProvider } from "@/hosts/host-provider"
 import { hashWorkingDir } from "@/integrations/checkpoints/CheckpointUtils"
 import { Logger } from "@/shared/services/Logger"
 import { Controller } from ".."
+import { getSessionCwd } from "../session-cwd"
 
 /**
  * Deletes an existing git worktree
@@ -15,8 +16,9 @@ import { Controller } from ".."
  * @param request The request containing path and force flag
  * @returns WorktreeResult with success status
  */
-export async function deleteWorktree(_controller: Controller, request: DeleteWorktreeRequest): Promise<WorktreeResult> {
-	const cwd = await getWorkspacePath()
+export async function deleteWorktree(controller: Controller, request: DeleteWorktreeRequest): Promise<WorktreeResult> {
+	// A session with its own working directory manages the repository in that directory
+	const cwd = getSessionCwd(controller) || (await getWorkspacePath())
 	if (!cwd) {
 		return WorktreeResult.create({
 			success: false,

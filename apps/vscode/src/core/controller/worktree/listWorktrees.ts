@@ -5,6 +5,7 @@ import { arePathsEqual, getWorkspacePath } from "@utils/path"
 import { HostProvider } from "@/hosts/host-provider"
 import { Logger } from "@/shared/services/Logger"
 import { Controller } from ".."
+import { getSessionCwd } from "../session-cwd"
 
 /**
  * Lists all git worktrees in the current repository
@@ -12,10 +13,11 @@ import { Controller } from ".."
  * @param request Empty request
  * @returns WorktreeList containing all worktrees
  */
-export async function listWorktrees(_controller: Controller, _request: EmptyRequest): Promise<WorktreeList> {
+export async function listWorktrees(controller: Controller, _request: EmptyRequest): Promise<WorktreeList> {
 	// Check for multi-root workspace
 	const workspacePaths = (await HostProvider.workspace.getWorkspacePaths({})).paths
-	const isMultiRoot = workspacePaths.length > 1
+	// The folders open in the window do not matter to a session with its own working directory
+	const isMultiRoot = !getSessionCwd(controller) && workspacePaths.length > 1
 
 	if (isMultiRoot) {
 		return WorktreeList.create({
@@ -28,7 +30,8 @@ export async function listWorktrees(_controller: Controller, _request: EmptyRequ
 		})
 	}
 
-	const cwd = await getWorkspacePath()
+	// A session with its own working directory manages the repository in that directory
+	const cwd = getSessionCwd(controller) || (await getWorkspacePath())
 	if (!cwd) {
 		return WorktreeList.create({
 			worktrees: [],

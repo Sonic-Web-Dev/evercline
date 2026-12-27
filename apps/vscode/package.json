@@ -43,6 +43,7 @@
 		"onLanguage",
 		"onUri",
 		"onStartupFinished",
+		"onWebviewPanel:evercline.TabPanelProvider",
 		"workspaceContains:evals.env"
 	],
 	"main": "./dist/extension.js",
@@ -123,6 +124,33 @@
 				"command": "evercline.plusButtonClicked",
 				"title": "New Task",
 				"icon": "$(add)"
+			},
+			{
+				"command": "evercline.openInNewTab",
+				"title": "Open in New Tab",
+				"category": "EverCline",
+				"icon": "$(empty-window)"
+			},
+			{
+				"command": "evercline.openInNewTabInFolder",
+				"title": "Open in New Tab in Folder...",
+				"category": "EverCline",
+				"icon": "$(folder-opened)"
+			},
+			{
+				"command": "evercline.tab.newTask",
+				"title": "New Task",
+				"icon": "$(add)"
+			},
+			{
+				"command": "evercline.tab.history",
+				"title": "History",
+				"icon": "$(history)"
+			},
+			{
+				"command": "evercline.tab.settings",
+				"title": "Settings",
+				"icon": "$(settings-gear)"
 			},
 			{
 				"command": "evercline.mcpButtonClicked",
@@ -277,9 +305,31 @@
 					"when": "view == evercline.SidebarProvider"
 				},
 				{
+					"command": "evercline.openInNewTab",
+					"group": "navigation@4",
+					"when": "view == evercline.SidebarProvider"
+				},
+				{
 					"command": "evercline.settingsButtonClicked",
 					"group": "navigation@6",
 					"when": "view == evercline.SidebarProvider"
+				}
+			],
+			"editor/title": [
+				{
+					"command": "evercline.tab.newTask",
+					"group": "navigation@1",
+					"when": "activeWebviewPanelId == evercline.TabPanelProvider"
+				},
+				{
+					"command": "evercline.tab.history",
+					"group": "navigation@2",
+					"when": "activeWebviewPanelId == evercline.TabPanelProvider"
+				},
+				{
+					"command": "evercline.tab.settings",
+					"group": "navigation@3",
+					"when": "activeWebviewPanelId == evercline.TabPanelProvider"
 				}
 			],
 			"editor/context": [
@@ -327,6 +377,18 @@
 				}
 			],
 			"commandPalette": [
+				{
+					"command": "evercline.tab.newTask",
+					"when": "activeWebviewPanelId == evercline.TabPanelProvider"
+				},
+				{
+					"command": "evercline.tab.history",
+					"when": "activeWebviewPanelId == evercline.TabPanelProvider"
+				},
+				{
+					"command": "evercline.tab.settings",
+					"when": "activeWebviewPanelId == evercline.TabPanelProvider"
+				},
 				{
 					"command": "evercline.generateGitCommitMessage",
 					"when": "config.git.enabled && !evercline.isGeneratingCommit"

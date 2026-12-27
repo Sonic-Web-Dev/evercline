@@ -4,6 +4,7 @@ import { getWorkspacePath } from "@utils/path"
 import * as fs from "fs/promises"
 import * as path from "path"
 import { Controller } from ".."
+import { getSessionCwd } from "../session-cwd"
 
 /**
  * Gets the status of .worktreeinclude file and .gitignore contents
@@ -11,8 +12,9 @@ import { Controller } from ".."
  * @param request Empty request
  * @returns WorktreeIncludeStatus with exists flag and gitignore content
  */
-export async function getWorktreeIncludeStatus(_controller: Controller, _request: EmptyRequest): Promise<WorktreeIncludeStatus> {
-	const cwd = await getWorkspacePath()
+export async function getWorktreeIncludeStatus(controller: Controller, _request: EmptyRequest): Promise<WorktreeIncludeStatus> {
+	// A session with its own working directory manages the repository in that directory
+	const cwd = getSessionCwd(controller) || (await getWorkspacePath())
 	if (!cwd) {
 		return WorktreeIncludeStatus.create({
 			exists: false,

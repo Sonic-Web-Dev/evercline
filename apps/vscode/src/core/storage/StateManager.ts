@@ -9,6 +9,7 @@ import {
 	isSettingsKey,
 	type LocalState,
 	type LocalStateKey,
+	LocalStateKeys,
 	type RemoteConfigFields,
 	type SecretKey,
 	SecretKeys,
@@ -36,6 +37,45 @@ export interface PersistenceErrorEvent {
 	error: Error
 }
 
+export interface SessionScopeOptions {
+	/**
+	 * When true, the session keeps its own mode and model selection in memory instead of
+	 * writing them to global state. Used by editor tabs; the sidebar leaves this off.
+	 */
+	isolated?: boolean
+	/**
+	 * When true, the session keeps its own rule, workflow and skill toggles in memory instead of
+	 * using the workspace's. Used by an editor tab with its own working directory: the stored
+	 * toggles list the workspace's files, and refreshing them for another directory would drop them.
+	 */
+	ownWorkspaceToggles?: boolean
+	/**
+	 * Working directory of the session, when it has its own. It is added to the API configuration
+	 * so that a provider running a local process (Claude Code) starts it in that directory.
+	 */
+	cwd?: string
+}
+
+/** The workspace state keys a session can hold for itself (see SessionScopeOptions.ownWorkspaceToggles). */
+const WORKSPACE_TOGGLE_KEYS = new Set<string>(LocalStateKeys)
+
+/**
+ * Settings scope for one session (the sidebar or an editor tab).
+ * Each session resolves its own task settings and, when isolated, its own overrides.
+ */
+interface SessionScope {
+	readonly id: string
+	readonly isolated: boolean
+	/** Task whose settings this session currently resolves. */
+	taskId?: string
+	/** In-memory overrides for this session only (never persisted by StateManager). */
+	overrides: Partial<Settings>
+	/** Rule, workflow and skill toggles of this session only. Undefined when it uses the workspace's. */
+	workspaceToggles?: Partial<LocalState>
+	/** Working directory of this session only. Undefined when it uses the workspace. */
+	readonly cwd?: string
+}
+
 /**
  * In-memory state manager for fast state access.
  * Provides immediate reads/writes with async disk persistence.
@@ -61,8 +101,14 @@ export class StateManager {
 	private static instance: StateManager | null = null
 
 	private globalStateCache: GlobalStateAndSettings = {} as GlobalStateAndSettings
-	private taskStateCache: Partial<Settings> = {}
+	/** Task settings keyed by task ID, so concurrent sessions never read each other's task. */
+	private taskSettingsCache = new Map<string, Partial<Settings>>()
+	/** Process-wide overrides (e.g. CLI flags). Not tied to a session. */
 	private sessionOverrideCache: Partial<Settings> = {}
+	/** Scope used when the state manager is accessed directly rather than through forSession(). */
+	private readonly rootScope: SessionScope = { id: "root", isolated: false, overrides: {} }
+	private readonly sessionScopes = new Map<string, SessionScope>()
+	private readonly sessionViews = new Map<string, StateManager>()
 	private remoteConfigCache: Partial<RemoteConfigFields> = {} as RemoteConfigFields
 	private secretsCache: Secrets = {} as Secrets
 	private workspaceStateCache: LocalState = {} as LocalState
@@ -122,11 +168,11 @@ export class StateManager {
 	private projectProfileLoadGeneration = 0
 	private agentConfigLoader?: AgentConfigLoader
 
-	// Callback for persistence errors
-	onPersistenceError?: (event: PersistenceErrorEvent) => void
+	// Listeners for persistence errors
+	private readonly persistenceErrorListeners = new Set<(event: PersistenceErrorEvent) => void | Promise<void>>()
 
-	// Callback to sync external state changes with the UI client
-	onSyncExternalChange?: () => void | Promise<void>
+	// Listeners that sync external state changes with the UI clients (one per session)
+	private readonly externalChangeListeners = new Set<() => void | Promise<void>>()
 
 	private constructor(storage: StorageContext) {
 		this.storage = storage
@@ -192,12 +238,44 @@ export class StateManager {
 	public registerCallbacks(callbacks: {
 		onPersistenceError?: (event: PersistenceErrorEvent) => void | Promise<void>
 		onSyncExternalChange?: () => void | Promise<void>
-	}): void {
-		if (callbacks.onPersistenceError) {
-			this.onPersistenceError = callbacks.onPersistenceError
+	}): () => void {
+		const { onPersistenceError, onSyncExternalChange } = callbacks
+		if (onPersistenceError) {
+			this.persistenceErrorListeners.add(onPersistenceError)
 		}
-		if (callbacks.onSyncExternalChange) {
-			this.onSyncExternalChange = callbacks.onSyncExternalChange
+		if (onSyncExternalChange) {
+			this.externalChangeListeners.add(onSyncExternalChange)
+		}
+		// Several sessions register at once, so each caller removes only its own listeners.
+		return () => {
+			if (onPersistenceError) {
+				this.persistenceErrorListeners.delete(onPersistenceError)
+			}
+			if (onSyncExternalChange) {
+				this.externalChangeListeners.delete(onSyncExternalChange)
+			}
+		}
+	}
+
+	private async notifyExternalChange(): Promise<void> {
+		for (const listener of [...this.externalChangeListeners]) {
+			try {
+				await listener()
+			} catch (error) {
+				Logger.error("[StateManager] External change listener failed:", error)
+			}
+		}
+	}
+
+	private notifyPersistenceError(event: PersistenceErrorEvent): void {
+		for (const listener of [...this.persistenceErrorListeners]) {
+			try {
+				void Promise.resolve(listener(event)).catch((error) => {
+					Logger.error("[StateManager] Persistence error listener failed:", error)
+				})
+			} catch (error) {
+				Logger.error("[StateManager] Persistence error listener failed:", error)
+			}
 		}
 	}
 
@@ -261,31 +339,246 @@ export class StateManager {
 	 * Set method for task settings keys - updates cache immediately and schedules debounced persistence
 	 */
 	setTaskSettings<K extends keyof Settings>(taskId: string, key: K, value: Settings[K]): void {
-		if (!this.isInitialized) {
-			throw new Error(STATE_MANAGER_NOT_INITIALIZED)
-		}
-
-		// Update cache immediately for instant access
-		this.taskStateCache[key] = value
-
-		// Add to pending persistence set and schedule debounced write
-		if (!this.pendingTaskState.has(taskId)) {
-			this.pendingTaskState.set(taskId, new Set())
-		}
-		this.pendingTaskState.get(taskId)!.add(key)
-		this.scheduleDebouncedPersistence()
+		this.writeTaskSetting(this.rootScope, taskId, key, value)
 	}
 
 	/**
 	 * Batch set method for task settings keys - updates cache immediately and schedules debounced persistence
 	 */
 	setTaskSettingsBatch(taskId: string, updates: Partial<Settings>): void {
+		this.writeTaskSettings(this.rootScope, taskId, updates)
+	}
+
+	/**
+	 * Load task settings from disk into cache
+	 */
+	async loadTaskSettings(taskId: string): Promise<void> {
+		await this.loadTaskSettingsInto(this.rootScope, taskId)
+	}
+
+	/**
+	 * Clear task settings cache - ensures pending changes are persisted first
+	 */
+	async clearTaskSettings(): Promise<void> {
+		await this.clearTaskSettingsFor(this.rootScope)
+	}
+
+	// ------------------------------------------------------------------
+	// Session scopes
+	// ------------------------------------------------------------------
+
+	/**
+	 * Get a view of this state manager scoped to one session (the sidebar or an editor tab).
+	 *
+	 * The view shares all global state, secrets and workspace state with this instance, but
+	 * resolves its own task settings and, when `isolated`, keeps its own mode and model
+	 * selection. Everything not listed in the scoped table below runs against this instance,
+	 * so a view can be passed anywhere a StateManager is expected.
+	 */
+	public forSession(sessionId: string, options: SessionScopeOptions = {}): StateManager {
+		const existing = this.sessionViews.get(sessionId)
+		if (existing) {
+			return existing
+		}
+
+		const scope: SessionScope = {
+			id: sessionId,
+			isolated: options.isolated ?? false,
+			overrides: {},
+			workspaceToggles: options.ownWorkspaceToggles ? {} : undefined,
+			cwd: options.cwd || undefined,
+		}
+		this.sessionScopes.set(sessionId, scope)
+
+		const scoped: { [K in keyof StateManager]?: StateManager[K] } = {
+			getSessionId: () => scope.id,
+			getGlobalSettingsKey: (key) => this.readSetting(scope, key),
+			getApiConfiguration: () => {
+				if (!this.isInitialized) {
+					throw new Error(STATE_MANAGER_NOT_INITIALIZED)
+				}
+				return this.constructApiConfigurationFromCache(scope)
+			},
+			setApiConfiguration: (apiConfiguration) => this.writeApiConfiguration(scope, apiConfiguration),
+			setTaskSettings: (taskId, key, value) => this.writeTaskSetting(scope, taskId, key, value),
+			setTaskSettingsBatch: (taskId, updates) => this.writeTaskSettings(scope, taskId, updates),
+			loadTaskSettings: (taskId) => this.loadTaskSettingsInto(scope, taskId),
+			clearTaskSettings: () => this.clearTaskSettingsFor(scope),
+			setScopedSetting: (key, value) => this.writeScopedSetting(scope, key, value),
+			setScopedSettingsBatch: (updates) => this.writeScopedSettings(scope, updates),
+			getScopeOverrides: () => ({ ...scope.overrides }),
+			replaceScopeOverrides: (overrides) => this.replaceScopeOverridesIn(scope, overrides),
+			clearScopeOverrides: (keys) => this.clearScopeOverridesIn(scope, keys),
+			getWorkspaceStateKey: (key) => this.readWorkspaceState(scope, key),
+			setWorkspaceState: (key, value) => this.writeWorkspaceState(scope, key, value),
+			setWorkspaceStateBatch: (updates) => this.writeWorkspaceStateBatch(scope, updates),
+		}
+
+		const view = new Proxy<StateManager>(this, {
+			get: (target, prop) => {
+				if (typeof prop === "string" && Object.hasOwn(scoped, prop)) {
+					return scoped[prop as keyof StateManager]
+				}
+				// Unscoped members run against the shared instance so its fields stay the single source of truth.
+				const value = Reflect.get(target, prop, target)
+				return typeof value === "function" ? value.bind(target) : value
+			},
+			set: (target, prop, value) => Reflect.set(target, prop, value, target),
+		})
+		this.sessionViews.set(sessionId, view)
+		return view
+	}
+
+	/**
+	 * Release a session scope created by forSession(). Pending task settings are persisted first.
+	 */
+	public async disposeSession(sessionId: string): Promise<void> {
+		const scope = this.sessionScopes.get(sessionId)
+		if (!scope) {
+			return
+		}
+		await this.clearTaskSettingsFor(scope)
+		this.sessionScopes.delete(sessionId)
+		this.sessionViews.delete(sessionId)
+	}
+
+	/**
+	 * Identifier of the session this instance is scoped to, or undefined for the shared instance.
+	 */
+	getSessionId(): string | undefined {
+		return undefined
+	}
+
+	/**
+	 * Set a setting the user chose in this session (e.g. Plan/Act mode).
+	 * Isolated sessions keep the value to themselves; otherwise it is written to global state.
+	 */
+	setScopedSetting<K extends keyof Settings>(key: K, value: Settings[K]): void {
+		this.writeScopedSetting(this.rootScope, key, value)
+	}
+
+	/**
+	 * Set several settings the user chose in this session (e.g. a model picked in a tab).
+	 * Outside an isolated session this is the same as setGlobalStateBatch(). An isolated session
+	 * keeps only the values that differ from what it would inherit, so setting a value back to
+	 * the inherited one removes the override.
+	 */
+	setScopedSettingsBatch(updates: Partial<Settings>): void {
+		this.writeScopedSettings(this.rootScope, updates)
+	}
+
+	/**
+	 * Overrides held by this session only. Always empty for sessions that are not isolated.
+	 */
+	getScopeOverrides(): Partial<Settings> {
+		return { ...this.rootScope.overrides }
+	}
+
+	/**
+	 * Replace this session's overrides (used when restoring a tab). Ignored unless the session is isolated.
+	 */
+	replaceScopeOverrides(overrides: Partial<Settings>): void {
+		this.replaceScopeOverridesIn(this.rootScope, overrides)
+	}
+
+	/**
+	 * Drop this session's overrides so it inherits project and global settings again.
+	 * @param keys Limit the reset to these keys; omit to clear every override.
+	 */
+	clearScopeOverrides(keys?: readonly SettingsKey[]): void {
+		this.clearScopeOverridesIn(this.rootScope, keys)
+	}
+
+	private writeScopedSetting<K extends keyof Settings>(scope: SessionScope, key: K, value: Settings[K]): void {
+		if (!this.isInitialized) {
+			throw new Error(STATE_MANAGER_NOT_INITIALIZED)
+		}
+		if (!scope.isolated) {
+			const updates: Partial<Settings> = {}
+			updates[key] = value
+			this.setGlobalStateBatch(updates)
+			return
+		}
+		if (value === undefined) {
+			delete scope.overrides[key]
+		} else {
+			scope.overrides[key] = value
+		}
+	}
+
+	private writeScopedSettings(scope: SessionScope, updates: Partial<Settings>): void {
+		if (!this.isInitialized) {
+			throw new Error(STATE_MANAGER_NOT_INITIALIZED)
+		}
+		if (!scope.isolated) {
+			this.setGlobalStateBatch(updates)
+			return
+		}
+		for (const [key, value] of Object.entries(updates)) {
+			const settingsKey = key as keyof Settings
+			if (value === undefined || isDeepStrictEqual(value, this.readBaseSetting(scope, settingsKey))) {
+				delete scope.overrides[settingsKey]
+			} else {
+				Object.assign(scope.overrides, { [settingsKey]: value })
+			}
+		}
+	}
+
+	private replaceScopeOverridesIn(scope: SessionScope, overrides: Partial<Settings>): void {
+		if (!scope.isolated) {
+			return
+		}
+		scope.overrides = { ...overrides }
+	}
+
+	private clearScopeOverridesIn(scope: SessionScope, keys?: readonly SettingsKey[]): void {
+		if (!keys) {
+			scope.overrides = {}
+			return
+		}
+		for (const key of keys) {
+			delete scope.overrides[key]
+		}
+	}
+
+	private taskSettingsFor(taskId: string): Partial<Settings> {
+		let settings = this.taskSettingsCache.get(taskId)
+		if (!settings) {
+			settings = {}
+			this.taskSettingsCache.set(taskId, settings)
+		}
+		return settings
+	}
+
+	private isTaskSettingsInUse(taskId: string): boolean {
+		if (this.rootScope.taskId === taskId) {
+			return true
+		}
+		for (const scope of this.sessionScopes.values()) {
+			if (scope.taskId === taskId) {
+				return true
+			}
+		}
+		return false
+	}
+
+	private writeTaskSetting<K extends keyof Settings>(scope: SessionScope, taskId: string, key: K, value: Settings[K]): void {
+		const updates: Partial<Settings> = {}
+		updates[key] = value
+		this.writeTaskSettings(scope, taskId, updates)
+	}
+
+	private writeTaskSettings(scope: SessionScope, taskId: string, updates: Partial<Settings>): void {
 		if (!this.isInitialized) {
 			throw new Error(STATE_MANAGER_NOT_INITIALIZED)
 		}
 
-		// Update cache in one go
-		Object.assign(this.taskStateCache, updates)
+		// Update cache immediately for instant access
+		Object.assign(this.taskSettingsFor(taskId), updates)
+		// A session with no task loaded adopts the one being written, so the values are readable straight away.
+		if (!scope.taskId) {
+			scope.taskId = taskId
+		}
 
 		// Then track the keys for persistence
 		if (!this.pendingTaskState.has(taskId)) {
@@ -299,42 +592,44 @@ export class StateManager {
 		this.scheduleDebouncedPersistence()
 	}
 
-	/**
-	 * Load task settings from disk into cache
-	 */
-	async loadTaskSettings(taskId: string): Promise<void> {
+	private async loadTaskSettingsInto(scope: SessionScope, taskId: string): Promise<void> {
 		if (!this.isInitialized) {
 			throw new Error(STATE_MANAGER_NOT_INITIALIZED)
 		}
 
+		scope.taskId = taskId
 		try {
 			const taskSettings = await readTaskSettingsFromStorage(taskId)
 			// Populate task cache with loaded settings
-			Object.assign(this.taskStateCache, taskSettings)
+			Object.assign(this.taskSettingsFor(taskId), taskSettings)
 		} catch (error) {
 			// If reading fails, just use empty cache
 			Logger.error("[StateManager] Failed to load task settings, defaulting to globally selected settings.", error)
 		}
 	}
 
-	/**
-	 * Clear task settings cache - ensures pending changes are persisted first
-	 */
-	async clearTaskSettings(): Promise<void> {
-		// If there are pending task settings, persist them first
-		if (this.pendingTaskState.size > 0) {
+	private async clearTaskSettingsFor(scope: SessionScope): Promise<void> {
+		const taskId = scope.taskId
+		if (!taskId) {
+			return
+		}
+		scope.taskId = undefined
+
+		// If this task has pending settings, persist them first
+		const pendingKeys = this.pendingTaskState.get(taskId)
+		this.pendingTaskState.delete(taskId)
+		if (pendingKeys && pendingKeys.size > 0) {
 			try {
-				// Persist pending task state immediately
-				await this.persistTaskStateBatch(this.pendingTaskState)
-				// Clear pending set after successful persistence
-				this.pendingTaskState.clear()
+				await this.persistTaskStateBatch(new Map([[taskId, pendingKeys]]))
 			} catch (error) {
 				Logger.error("[StateManager] Failed to persist task settings before clearing:", error)
 			}
 		}
 
-		this.taskStateCache = {}
-		this.pendingTaskState.clear()
+		// Another session may still have the same task open; keep its settings readable.
+		if (!this.isTaskSettingsInUse(taskId) && !this.pendingTaskState.has(taskId)) {
+			this.taskSettingsCache.delete(taskId)
+		}
 	}
 
 	/**
@@ -381,8 +676,35 @@ export class StateManager {
 	 * Set method for workspace state keys - updates cache immediately and schedules debounced persistence
 	 */
 	setWorkspaceState<K extends keyof LocalState>(key: K, value: LocalState[K]): void {
+		this.writeWorkspaceState(this.rootScope, key, value)
+	}
+
+	/**
+	 * Batch set method for workspace state keys - updates cache immediately and schedules debounced persistence
+	 */
+	setWorkspaceStateBatch(updates: Partial<LocalState>): void {
+		this.writeWorkspaceStateBatch(this.rootScope, updates)
+	}
+
+	/**
+	 * Whether a workspace state key is held by the session itself rather than by the workspace.
+	 */
+	private holdsOwnWorkspaceState(
+		scope: SessionScope,
+		key: string,
+	): scope is SessionScope & { workspaceToggles: Partial<LocalState> } {
+		return scope.workspaceToggles !== undefined && WORKSPACE_TOGGLE_KEYS.has(key)
+	}
+
+	private writeWorkspaceState<K extends keyof LocalState>(scope: SessionScope, key: K, value: LocalState[K]): void {
 		if (!this.isInitialized) {
 			throw new Error(STATE_MANAGER_NOT_INITIALIZED)
+		}
+
+		if (this.holdsOwnWorkspaceState(scope, key)) {
+			// In memory only: these toggles belong to a directory that is not the workspace
+			scope.workspaceToggles[key] = value
+			return
 		}
 
 		// Update cache immediately for instant access
@@ -393,22 +715,38 @@ export class StateManager {
 		this.scheduleDebouncedPersistence()
 	}
 
-	/**
-	 * Batch set method for workspace state keys - updates cache immediately and schedules debounced persistence
-	 */
-	setWorkspaceStateBatch(updates: Partial<LocalState>): void {
+	private writeWorkspaceStateBatch(scope: SessionScope, updates: Partial<LocalState>): void {
 		if (!this.isInitialized) {
 			throw new Error(STATE_MANAGER_NOT_INITIALIZED)
 		}
 
+		let changedSharedState = false
 		// Update cache immediately for all keys
 		Object.entries(updates).forEach(([key, value]) => {
+			if (this.holdsOwnWorkspaceState(scope, key)) {
+				scope.workspaceToggles[key as keyof LocalState] = value
+				return
+			}
 			this.workspaceStateCache[key as keyof LocalState] = value
 			this.pendingWorkspaceState.add(key as LocalStateKey)
+			changedSharedState = true
 		})
 
 		// Schedule debounced persistence
-		this.scheduleDebouncedPersistence()
+		if (changedSharedState) {
+			this.scheduleDebouncedPersistence()
+		}
+	}
+
+	private readWorkspaceState<K extends keyof LocalState>(scope: SessionScope, key: K): LocalState[K] {
+		if (!this.isInitialized) {
+			throw new Error(STATE_MANAGER_NOT_INITIALIZED)
+		}
+		if (this.holdsOwnWorkspaceState(scope, key)) {
+			// A toggle map that was never written is empty, which means every file is enabled
+			return (scope.workspaceToggles[key] ?? {}) as LocalState[K]
+		}
+		return this.workspaceStateCache[key]
 	}
 
 	/**
@@ -590,7 +928,7 @@ export class StateManager {
 					const cached = this.globalStateCache["taskHistory"]
 					if (JSON.stringify(onDisk) !== JSON.stringify(cached)) {
 						this.globalStateCache["taskHistory"] = onDisk
-						await this.onSyncExternalChange?.()
+						await this.notifyExternalChange()
 					}
 				} catch (err) {
 					Logger.error("[StateManager] Failed to reload task history on change:", err)
@@ -602,7 +940,7 @@ export class StateManager {
 				.on("change", () => syncTaskHistoryFromDisk())
 				.on("unlink", async () => {
 					this.globalStateCache["taskHistory"] = []
-					await this.onSyncExternalChange?.()
+					await this.notifyExternalChange()
 				})
 				.on("error", (error) => Logger.error("[StateManager] TaskHistory watcher error:", error))
 		} catch (err) {
@@ -651,7 +989,7 @@ export class StateManager {
 					const changed = JSON.stringify(profile) !== JSON.stringify(this.projectProfileCache)
 					this.projectProfileCache = profile
 					if (changed) {
-						await this.onSyncExternalChange?.()
+						await this.notifyExternalChange()
 					}
 				} catch (err) {
 					Logger.error("[StateManager] Failed to reload project profile on change:", err)
@@ -664,7 +1002,7 @@ export class StateManager {
 				.on("unlink", async () => {
 					this.projectProfileLoadGeneration++
 					this.projectProfileCache = undefined
-					await this.onSyncExternalChange?.()
+					await this.notifyExternalChange()
 				})
 				// Reconcile once the initial scan completes: catches edits made
 				// between the initial loadProjectProfile() and watcher readiness.
@@ -713,7 +1051,7 @@ export class StateManager {
 		}
 
 		// Construct API configuration from cached component keys
-		return this.constructApiConfigurationFromCache()
+		return this.constructApiConfigurationFromCache(this.rootScope)
 	}
 
 	/**
@@ -721,6 +1059,15 @@ export class StateManager {
 	 * Automatically categorizes keys based on STATE_DEFINITION and SecretKeys
 	 */
 	setApiConfiguration(apiConfiguration: ApiConfiguration): void {
+		this.writeApiConfiguration(this.rootScope, apiConfiguration)
+	}
+
+	/**
+	 * Apply an API configuration for a session.
+	 * Secrets are always shared. Settings go to global state, except in an isolated session,
+	 * where only the values that differ from what the session would inherit are kept as overrides.
+	 */
+	private writeApiConfiguration(scope: SessionScope, apiConfiguration: ApiConfiguration): void {
 		if (!this.isInitialized) {
 			throw new Error(STATE_MANAGER_NOT_INITIALIZED)
 		}
@@ -736,6 +1083,17 @@ export class StateManager {
 					// This is a secret key
 					acc.secretsUpdates[key as keyof Secrets] = value as any
 				} else if (isSettingsKey(key)) {
+					if (scope.isolated) {
+						// Full settings payloads echo inherited values too; matching the inherited
+						// value means "no override", which also undoes an earlier one.
+						const settingsKey = key as keyof Settings
+						if (isDeepStrictEqual(value, this.readBaseSetting(scope, settingsKey))) {
+							delete scope.overrides[settingsKey]
+						} else {
+							Object.assign(scope.overrides, { [settingsKey]: value })
+						}
+						return acc
+					}
 					// Full settings payloads echo the effective profile, including cloned objects.
 					// A different value is a change to the underlying global preference.
 					const pinned = this.getProjectProfileSetting(key)
@@ -764,26 +1122,10 @@ export class StateManager {
 
 	/**
 	 * Get method for global settings keys - reads from in-memory cache
-	 * Precedence: remote config > project profile > session override > task settings > global settings
+	 * Precedence: remote config > session scope override > project profile > process override > task settings > global settings
 	 */
 	getGlobalSettingsKey<K extends keyof Settings>(key: K): Settings[K] {
-		if (!this.isInitialized) {
-			throw new Error(STATE_MANAGER_NOT_INITIALIZED)
-		}
-		if (this.remoteConfigCache[key] !== undefined) {
-			return this.remoteConfigCache[key] as Settings[K]
-		}
-		const profileValue = this.getProjectProfileSetting(key)
-		if (profileValue !== undefined) {
-			return profileValue
-		}
-		if (this.sessionOverrideCache[key] !== undefined) {
-			return this.sessionOverrideCache[key] as Settings[K]
-		}
-		if (this.taskStateCache[key] !== undefined) {
-			return this.taskStateCache[key]
-		}
-		return this.globalStateCache[key]
+		return this.readSetting(this.rootScope, key)
 	}
 
 	/**
@@ -813,10 +1155,7 @@ export class StateManager {
 	 * Get method for workspace state keys - reads from in-memory cache
 	 */
 	getWorkspaceStateKey<K extends keyof LocalState>(key: K): LocalState[K] {
-		if (!this.isInitialized) {
-			throw new Error(STATE_MANAGER_NOT_INITIALIZED)
-		}
-		return this.workspaceStateCache[key]
+		return this.readWorkspaceState(this.rootScope, key)
 	}
 
 	/**
@@ -873,7 +1212,9 @@ export class StateManager {
 		this.globalStateCache = {} as GlobalStateAndSettings
 		this.secretsCache = {} as Secrets
 		this.workspaceStateCache = {} as LocalState
-		this.taskStateCache = {}
+		// Session scopes and their overrides outlive a re-initialize; only cached task settings are dropped.
+		this.taskSettingsCache.clear()
+		this.rootScope.taskId = undefined
 		this.remoteConfigCache = {} as GlobalStateAndSettings
 		this.sessionOverrideCache = {}
 		this.projectProfileCache = undefined
@@ -944,8 +1285,8 @@ export class StateManager {
 				Logger.error("[StateManager] Failed to persist pending changes:", error)
 				this.persistenceTimeout = null
 
-				// Call persistence error callback for error recovery
-				this.onPersistenceError?.({ error: error })
+				// Notify persistence error listeners for error recovery
+				this.notifyPersistenceError({ error: error })
 			}
 		}, this.PERSISTENCE_DELAY_MS)
 	}
@@ -988,7 +1329,7 @@ export class StateManager {
 				}
 				const settingsToWrite: Record<string, any> = {}
 				for (const key of keys) {
-					const value = this.taskStateCache[key]
+					const value = this.taskSettingsCache.get(taskId)?.[key]
 					if (value !== undefined) {
 						settingsToWrite[key] = value
 					}
@@ -1034,24 +1375,40 @@ export class StateManager {
 	}
 
 	/**
-	 * Helper to get a setting value with override support
-	 * Precedence: remote config > project profile > session override > task settings > global settings
+	 * Resolve a setting for a session.
+	 * Precedence: remote config > session scope override > project profile > process override > task settings > global settings
 	 */
-	private getSettingWithOverride<K extends keyof Settings>(key: K): Settings[K] {
+	private readSetting<K extends keyof Settings>(scope: SessionScope, key: K): Settings[K] {
+		if (!this.isInitialized) {
+			throw new Error(STATE_MANAGER_NOT_INITIALIZED)
+		}
 		const remoteValue = this.remoteConfigCache[key]
 		if (remoteValue !== undefined) {
-			return remoteValue
+			return remoteValue as Settings[K]
 		}
+		const scopeValue = scope.overrides[key]
+		if (scopeValue !== undefined) {
+			return scopeValue as Settings[K]
+		}
+		return this.readBaseSetting(scope, key)
+	}
+
+	/**
+	 * The value a session inherits when it has no override of its own.
+	 * Precedence: project profile > process override > task settings > global settings
+	 */
+	private readBaseSetting<K extends keyof Settings>(scope: SessionScope, key: K): Settings[K] {
 		const profileValue = this.getProjectProfileSetting(key)
 		if (profileValue !== undefined) {
 			return profileValue
 		}
-		if (this.sessionOverrideCache[key] !== undefined) {
-			return this.sessionOverrideCache[key]
+		const processValue = this.sessionOverrideCache[key]
+		if (processValue !== undefined) {
+			return processValue as Settings[K]
 		}
-		const taskValue = this.taskStateCache[key]
+		const taskValue = scope.taskId ? this.taskSettingsCache.get(scope.taskId)?.[key] : undefined
 		if (taskValue !== undefined) {
-			return taskValue
+			return taskValue as Settings[K]
 		}
 		return this.globalStateCache[key]
 	}
@@ -1075,7 +1432,7 @@ export class StateManager {
 	/**
 	 * Construct API configuration from cached component keys
 	 */
-	private constructApiConfigurationFromCache(): ApiConfiguration {
+	private constructApiConfigurationFromCache(scope: SessionScope): ApiConfiguration {
 		// Build secrets object
 		const secrets = Object.fromEntries(SecretKeys.map((key) => [key, this.getSecret(key)])) as Secrets
 
@@ -1088,7 +1445,7 @@ export class StateManager {
 		}
 
 		// Build API handler settings object with task override support
-		const settings = Object.fromEntries(ApiHandlerSettingsKeys.map((key) => [key, this.getSettingWithOverride(key)]))
+		const settings = Object.fromEntries(ApiHandlerSettingsKeys.map((key) => [key, this.readSetting(scope, key)]))
 
 		return {
 			...secrets,
@@ -1096,6 +1453,8 @@ export class StateManager {
 			// Project identity for per-project usage attribution (e.g. Bedrock requestMetadata)
 			projectId: this.projectProfileCache?.projectId,
 			projectMeta: this.projectProfileCache?.meta,
+			// A session with its own working directory (see SessionScopeOptions.cwd)
+			...(scope.cwd ? { cwd: scope.cwd } : {}),
 		} satisfies ApiConfiguration
 	}
 

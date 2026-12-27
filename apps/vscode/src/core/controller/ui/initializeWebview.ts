@@ -3,7 +3,6 @@ import { OpenRouterCompatibleModelInfo } from "@shared/proto/cline/models"
 import { readMcpMarketplaceCatalogFromCache } from "@/core/storage/disk"
 import { telemetryService } from "@/services/telemetry"
 import { Logger } from "@/shared/services/Logger"
-import { GlobalStateAndSettings } from "@/shared/storage/state-keys"
 import type { Controller } from "../index"
 import { sendMcpMarketplaceCatalogEvent } from "../mcp/subscribeToMcpMarketplaceCatalog"
 import { refreshBasetenModels } from "../models/refreshBasetenModels"
@@ -12,6 +11,7 @@ import { refreshGroqModels } from "../models/refreshGroqModels"
 import { refreshHicapModels } from "../models/refreshHicapModels"
 import { refreshLiteLlmModels } from "../models/refreshLiteLlmModels"
 import { refreshOpenRouterModels } from "../models/refreshOpenRouterModels"
+import { setSettingFollowingModel } from "../models/sessionModelSettings"
 import { sendOpenRouterModelsEvent } from "../models/subscribeToOpenRouterModels"
 
 /**
@@ -43,28 +43,36 @@ export async function initializeWebview(controller: Controller, _request: EmptyR
 					const modelId = apiConfiguration[modelIdField]
 
 					if (modelId && models[modelId]) {
-						controller.stateManager.setGlobalState(modelInfoField, models[modelId])
+						setSettingFollowingModel(controller, modelIdField, modelInfoField, models[modelId])
 						await controller.postStateToWebview()
 					}
 				} else {
 					// Shared models: update both plan and act modes
 					const planModelId = apiConfiguration.planModeOpenRouterModelId
 					const actModelId = apiConfiguration.actModeOpenRouterModelId
-					const updates: Partial<GlobalStateAndSettings> = {}
 
 					// Update plan mode model info if we have a model ID
 					if (planModelId && models[planModelId]) {
-						updates.planModeOpenRouterModelInfo = models[planModelId]
+						setSettingFollowingModel(
+							controller,
+							"planModeOpenRouterModelId",
+							"planModeOpenRouterModelInfo",
+							models[planModelId],
+						)
 					}
 
 					// Update act mode model info if we have a model ID
 					if (actModelId && models[actModelId]) {
-						updates.actModeOpenRouterModelInfo = models[actModelId]
+						setSettingFollowingModel(
+							controller,
+							"actModeOpenRouterModelId",
+							"actModeOpenRouterModelInfo",
+							models[actModelId],
+						)
 					}
 
 					// Post state update if we updated any model info
-					if (Object.keys(updates).length > 0) {
-						controller.stateManager.setGlobalStateBatch(updates)
+					if ((planModelId && models[planModelId]) || (actModelId && models[actModelId])) {
 						await controller.postStateToWebview()
 					}
 				}
@@ -85,28 +93,31 @@ export async function initializeWebview(controller: Controller, _request: EmptyR
 					const modelId = apiConfiguration[modelIdField]
 
 					if (modelId && models[modelId]) {
-						controller.stateManager.setGlobalState(modelInfoField, models[modelId])
+						setSettingFollowingModel(controller, modelIdField, modelInfoField, models[modelId])
 						await controller.postStateToWebview()
 					}
 				} else {
 					// Shared models: update both plan and act modes
 					const planModelId = apiConfiguration.planModeClineModelId
 					const actModelId = apiConfiguration.actModeClineModelId
-					const updates: Partial<GlobalStateAndSettings> = {}
 
 					// Update plan mode model info if we have a model ID
 					if (planModelId && models[planModelId]) {
-						updates.planModeClineModelInfo = models[planModelId]
+						setSettingFollowingModel(
+							controller,
+							"planModeClineModelId",
+							"planModeClineModelInfo",
+							models[planModelId],
+						)
 					}
 
 					// Update act mode model info if we have a model ID
 					if (actModelId && models[actModelId]) {
-						updates.actModeClineModelInfo = models[actModelId]
+						setSettingFollowingModel(controller, "actModeClineModelId", "actModeClineModelInfo", models[actModelId])
 					}
 
 					// Post state update if we updated any model info
-					if (Object.keys(updates).length > 0) {
-						controller.stateManager.setGlobalStateBatch(updates)
+					if ((planModelId && models[planModelId]) || (actModelId && models[actModelId])) {
 						await controller.postStateToWebview()
 					}
 				}
@@ -127,28 +138,26 @@ export async function initializeWebview(controller: Controller, _request: EmptyR
 					const modelId = apiConfiguration[modelIdField]
 
 					if (modelId && models[modelId]) {
-						controller.stateManager.setGlobalState(modelInfoField, models[modelId])
+						setSettingFollowingModel(controller, modelIdField, modelInfoField, models[modelId])
 						await controller.postStateToWebview()
 					}
 				} else {
 					// Shared models: update both plan and act modes
 					const planModelId = apiConfiguration.planModeGroqModelId
 					const actModelId = apiConfiguration.actModeGroqModelId
-					const updates: Partial<GlobalStateAndSettings> = {}
 
 					// Update plan mode model info if we have a model ID
 					if (planModelId && models[planModelId]) {
-						updates.planModeGroqModelInfo = models[planModelId]
+						setSettingFollowingModel(controller, "planModeGroqModelId", "planModeGroqModelInfo", models[planModelId])
 					}
 
 					// Update act mode model info if we have a model ID
 					if (actModelId && models[actModelId]) {
-						updates.actModeGroqModelInfo = models[actModelId]
+						setSettingFollowingModel(controller, "actModeGroqModelId", "actModeGroqModelInfo", models[actModelId])
 					}
 
 					// Post state update if we updated any model info
-					if (Object.keys(updates).length > 0) {
-						controller.stateManager.setGlobalStateBatch(updates)
+					if ((planModelId && models[planModelId]) || (actModelId && models[actModelId])) {
 						await controller.postStateToWebview()
 					}
 				}
@@ -170,7 +179,7 @@ export async function initializeWebview(controller: Controller, _request: EmptyR
 					const modelId = apiConfiguration[modelIdField]
 
 					if (modelId && models[modelId]) {
-						controller.stateManager.setGlobalState(modelInfoField, models[modelId])
+						setSettingFollowingModel(controller, modelIdField, modelInfoField, models[modelId])
 						await controller.postStateToWebview()
 					}
 				} else {
@@ -180,12 +189,22 @@ export async function initializeWebview(controller: Controller, _request: EmptyR
 
 					// Update plan mode model info if we have a model ID
 					if (planModelId && models[planModelId]) {
-						controller.stateManager.setGlobalState("planModeBasetenModelInfo", models[planModelId])
+						setSettingFollowingModel(
+							controller,
+							"planModeBasetenModelId",
+							"planModeBasetenModelInfo",
+							models[planModelId],
+						)
 					}
 
 					// Update act mode model info if we have a model ID
 					if (actModelId && models[actModelId]) {
-						controller.stateManager.setGlobalState("actModeBasetenModelInfo", models[actModelId])
+						setSettingFollowingModel(
+							controller,
+							"actModeBasetenModelId",
+							"actModeBasetenModelInfo",
+							models[actModelId],
+						)
 					}
 
 					// Post state update if we updated any model info
@@ -211,28 +230,36 @@ export async function initializeWebview(controller: Controller, _request: EmptyR
 					const modelId = apiConfiguration[modelIdField]
 
 					if (modelId && response.models[modelId]) {
-						controller.stateManager.setGlobalState(modelInfoField, response.models[modelId])
+						setSettingFollowingModel(controller, modelIdField, modelInfoField, response.models[modelId])
 						await controller.postStateToWebview()
 					}
 				} else {
 					// Shared models: update both plan and act modes
 					const planModelId = apiConfiguration.planModeHicapModelId
 					const actModelId = apiConfiguration.actModeHicapModelId
-					const updates: Partial<GlobalStateAndSettings> = {}
 
 					// Update plan mode model info if we have a model ID
 					if (planModelId && response.models[planModelId]) {
-						updates.planModeHicapModelInfo = response.models[planModelId]
+						setSettingFollowingModel(
+							controller,
+							"planModeHicapModelId",
+							"planModeHicapModelInfo",
+							response.models[planModelId],
+						)
 					}
 
 					// Update act mode model info if we have a model ID
 					if (actModelId && response.models[actModelId]) {
-						updates.actModeHicapModelInfo = response.models[actModelId]
+						setSettingFollowingModel(
+							controller,
+							"actModeHicapModelId",
+							"actModeHicapModelInfo",
+							response.models[actModelId],
+						)
 					}
 
 					// Post state update if we updated any model info
 					if ((planModelId && response.models[planModelId]) || (actModelId && response.models[actModelId])) {
-						controller.stateManager.setGlobalStateBatch(updates)
 						await controller.postStateToWebview()
 					}
 				}

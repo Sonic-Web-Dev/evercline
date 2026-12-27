@@ -3,6 +3,7 @@ import { BooleanResponse, StringRequest } from "@shared/proto/cline/common"
 import { getWorkspacePath } from "@utils/path"
 import * as fs from "fs"
 import { Controller } from ".."
+import { getSessionCwd } from "../session-cwd"
 
 /**
  * Check if a file exists in the project using a relative path
@@ -10,8 +11,9 @@ import { Controller } from ".."
  * @param request The request containing the relative file path to check
  * @returns BooleanResponse indicating whether the file exists
  */
-export async function ifFileExistsRelativePath(_controller: Controller, request: StringRequest): Promise<BooleanResponse> {
-	const workspacePath = await getWorkspacePath()
+export async function ifFileExistsRelativePath(controller: Controller, request: StringRequest): Promise<BooleanResponse> {
+	// Paths shown in a session's chat are relative to that session's working directory
+	const workspacePath = getSessionCwd(controller) || (await getWorkspacePath())
 
 	if (!workspacePath) {
 		// If no workspace is open, return false

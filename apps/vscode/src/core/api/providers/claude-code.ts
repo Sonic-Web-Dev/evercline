@@ -9,6 +9,8 @@ import { type ApiStream, ApiStreamUsageChunk } from "../transform/stream"
 
 interface ClaudeCodeHandlerOptions extends CommonApiHandlerOptions {
 	claudeCodePath?: string
+	// Working directory of the session that owns the handler, when it has its own
+	cwd?: string
 	apiModelId?: string
 	thinkingBudgetTokens?: number
 }
@@ -35,6 +37,8 @@ export class ClaudeCodeHandler implements ApiHandler {
 			path: this.options.claudeCodePath,
 			modelId: this.getModel().id,
 			thinkingBudgetTokens: this.options.thinkingBudgetTokens,
+			// A session with its own working directory runs Claude Code there
+			...(this.options.cwd ? { cwd: this.options.cwd } : {}),
 		})
 
 		// Usage is included with assistant messages,

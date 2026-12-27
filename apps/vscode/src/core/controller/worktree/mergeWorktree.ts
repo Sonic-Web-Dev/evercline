@@ -4,6 +4,7 @@ import { getWorkspacePath } from "@utils/path"
 import { simpleGit } from "simple-git"
 import { telemetryService } from "@/services/telemetry"
 import { Controller } from ".."
+import { getSessionCwd } from "../session-cwd"
 
 /**
  * Merges a worktree's branch into the target branch and optionally deletes the worktree
@@ -11,8 +12,9 @@ import { Controller } from ".."
  * @param request The merge worktree request
  * @returns MergeWorktreeResult indicating success, failure, or conflicts
  */
-export async function mergeWorktree(_controller: Controller, request: MergeWorktreeRequest): Promise<MergeWorktreeResult> {
-	const cwd = await getWorkspacePath()
+export async function mergeWorktree(controller: Controller, request: MergeWorktreeRequest): Promise<MergeWorktreeResult> {
+	// A session with its own working directory manages the repository in that directory
+	const cwd = getSessionCwd(controller) || (await getWorkspacePath())
 	if (!cwd) {
 		return MergeWorktreeResult.create({
 			success: false,

@@ -1,9 +1,10 @@
+import { EmptyRequest } from "@shared/proto/cline/common"
 import { UpdateSettingsRequest } from "@shared/proto/cline/state"
 import { Mode } from "@shared/storage/types"
-import { VSCodeCheckbox } from "@vscode/webview-ui-toolkit/react"
+import { VSCodeButton, VSCodeCheckbox } from "@vscode/webview-ui-toolkit/react"
 import { useState } from "react"
 import { useExtensionState } from "@/context/ExtensionStateContext"
-import { StateServiceClient } from "@/services/grpc-client"
+import { ModelsServiceClient, StateServiceClient } from "@/services/grpc-client"
 import { TabButton } from "../../mcp/configuration/McpConfigurationView"
 import ApiOptions from "../ApiOptions"
 import Section from "../Section"
@@ -16,13 +17,52 @@ interface ApiConfigurationSectionProps {
 }
 
 const ApiConfigurationSection = ({ renderSectionHeader, initialModelTab }: ApiConfigurationSectionProps) => {
-	const { planActSeparateModelsSetting, mode, apiConfiguration } = useExtensionState()
+	const { planActSeparateModelsSetting, mode, apiConfiguration, isTabSession, sessionModelOverrideKeys } = useExtensionState()
 	const [currentTab, setCurrentTab] = useState<Mode>(mode)
+	const [isResettingModel, setIsResettingModel] = useState(false)
 	const { handleFieldsChange } = useApiConfigurationHandlers()
+	const hasTabModelOverride = (sessionModelOverrideKeys?.length ?? 0) > 0
+
+	const handleResetTabModel = async () => {
+		setIsResettingModel(true)
+		try {
+			await ModelsServiceClient.resetSessionModelOverrides(EmptyRequest.create({}))
+		} catch (error) {
+			console.error("Failed to reset this tab's model:", error)
+		} finally {
+			setIsResettingModel(false)
+		}
+	}
+
 	return (
 		<div>
 			{renderSectionHeader?.("api-config")}
 			<Section>
+				{/* An editor tab keeps its own model selection; say so and offer a way back to the default */}
+				{isTabSession && (
+					<div
+						className="mb-4 p-2 rounded-sm border border-solid border-(--vscode-panel-border) text-xs"
+						data-testid="tab-model-notice">
+						{hasTabModelOverride ? (
+							<>
+								<p className="m-0 mb-2">
+									This tab uses its own model settings. Other tabs and the sidebar are not affected.
+								</p>
+								<VSCodeButton
+									appearance="secondary"
+									data-testid="reset-tab-model-button"
+									disabled={isResettingModel}
+									onClick={handleResetTabModel}>
+									Reset to default
+								</VSCodeButton>
+							</>
+						) : (
+							<p className="m-0 text-(--vscode-descriptionForeground)">
+								This tab follows the default model. Model changes made here apply to this tab only.
+							</p>
+						)}
+					</div>
+				)}
 				{/* Tabs container */}
 				{planActSeparateModelsSetting ? (
 					<div className="rounded-md mb-5">

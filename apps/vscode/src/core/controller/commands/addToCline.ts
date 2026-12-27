@@ -4,6 +4,7 @@ import { telemetryService } from "@/services/telemetry"
 import { CommandContext, Empty } from "@/shared/proto/index.cline"
 import { Logger } from "@/shared/services/Logger"
 import { Controller } from "../index"
+import { getSessionCwd } from "../session-cwd"
 import { sendAddToInputEvent } from "../ui/subscribeToAddToInput"
 
 // 'Add to Cline' context menu in editor and code action
@@ -18,7 +19,9 @@ export async function addToCline(controller: Controller, request: CommandContext
 	const task = controller.task
 	const identity = task?.getPendingAskIdentity()
 	const filePath = request.filePath || ""
-	const fileMention = await getFileMentionFromPath(filePath)
+	// A session with its own working directory writes paths relative to that directory
+	const sessionCwd = getSessionCwd(controller)
+	const fileMention = await getFileMentionFromPath(filePath, sessionCwd)
 
 	let input = `${fileMention}\n\`\`\`\n${request.selectedText}\n\`\`\``
 
@@ -29,7 +32,7 @@ export async function addToCline(controller: Controller, request: CommandContext
 	}
 
 	if (request.diagnostics.length) {
-		const problemsString = await singleFileDiagnosticsToProblemsString(filePath, request.diagnostics)
+		const problemsString = await singleFileDiagnosticsToProblemsString(filePath, request.diagnostics, sessionCwd)
 		input += `\nProblems:\n${problemsString}`
 	}
 
@@ -43,7 +46,7 @@ export async function addToCline(controller: Controller, request: CommandContext
 			await controller.initTask(input)
 		}
 	} else {
-		await sendAddToInputEvent(input)
+		await sendAddToInputEvent(input, controller)
 	}
 
 	Logger.log("addToCline", request.selectedText, filePath, request.language)
