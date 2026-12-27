@@ -258,6 +258,124 @@ describe("StateManager session scopes", () => {
 		assert.equal(sidebar.getGlobalSettingsKey("mode"), undefined)
 	})
 
+	it("keeps a setting another session has not saved yet when the same task is loaded", async () => {
+		const { manager, readTaskSettings, writeTaskSettings } = createInitializedManager()
+		const sidebar = manager.forSession("sidebar")
+		const tab = manager.forSession("tab-1", { isolated: true })
+		readTaskSettings.resolves({ mode: "act", preferredLanguage: "French" } as any)
+
+		await sidebar.loadTaskSettings("task-a")
+		sidebar.setTaskSettings("task-a", "mode", "plan")
+		await tab.loadTaskSettings("task-a")
+
+		// The copy on disk is older than the sidebar's unsaved change
+		assert.equal(sidebar.getGlobalSettingsKey("mode"), "plan")
+		assert.equal(tab.getGlobalSettingsKey("mode"), "plan")
+		// Settings with no unsaved change still come from disk
+		assert.equal(tab.getGlobalSettingsKey("preferredLanguage"), "French")
+
+		await manager.flushPendingState()
+		sinon.assert.calledOnceWithExactly(writeTaskSettings, "task-a", { mode: "plan" })
+	})
+
+	it("keeps a setting that was changed and saved while another session was loading the same task", async () => {
+		const { manager, readTaskSettings, writeTaskSettings } = createInitializedManager()
+		const sidebar = manager.forSession("sidebar")
+		const tab = manager.forSession("tab-1", { isolated: true })
+		await tab.loadTaskSettings("task-a")
+
+		// The sidebar's read starts before the tab's change, so it returns the older value
+		let finishRead: (settings: unknown) => void = () => {}
+		readTaskSettings.returns(
+			new Promise((resolve) => {
+				finishRead = resolve
+			}) as any,
+		)
+		const loading = sidebar.loadTaskSettings("task-a")
+
+		tab.setTaskSettings("task-a", "mode", "plan")
+		await manager.flushPendingState()
+		sinon.assert.calledOnceWithExactly(writeTaskSettings, "task-a", { mode: "plan" })
+
+		finishRead({ mode: "act", preferredLanguage: "French" })
+		await loading
+
+		// The change is no longer pending, but it is still newer than what the read returned
+		assert.equal(tab.getGlobalSettingsKey("mode"), "plan")
+		assert.equal(sidebar.getGlobalSettingsKey("mode"), "plan")
+		assert.equal(sidebar.getGlobalSettingsKey("preferredLanguage"), "French")
+
+		// A read that starts after the change is trusted again
+		readTaskSettings.resolves({ mode: "act" } as any)
+		await sidebar.loadTaskSettings("task-a")
+		assert.equal(tab.getGlobalSettingsKey("mode"), "act")
+	})
+
+	it("keeps a setting a closing session is still saving when another session loads the same task", async () => {
+		const { manager, readTaskSettings, writeTaskSettings } = createInitializedManager()
+		const sidebar = manager.forSession("sidebar")
+		const tab = manager.forSession("tab-1", { isolated: true })
+		await sidebar.loadTaskSettings("task-a")
+		sidebar.setTaskSettings("task-a", "mode", "plan")
+
+		// The sidebar's write stays in flight, so the file still has the older value
+		let finishWrite: () => void = () => {}
+		writeTaskSettings.returns(
+			new Promise<void>((resolve) => {
+				finishWrite = resolve
+			}),
+		)
+		const clearing = sidebar.clearTaskSettings()
+		sinon.assert.calledOnceWithExactly(writeTaskSettings, "task-a", { mode: "plan" })
+
+		readTaskSettings.resolves({ mode: "act", preferredLanguage: "French" } as any)
+		await tab.loadTaskSettings("task-a")
+
+		// The change is no longer pending, but the read cannot have seen it yet
+		assert.equal(tab.getGlobalSettingsKey("mode"), "plan")
+		// Settings the sidebar is not saving still come from disk
+		assert.equal(tab.getGlobalSettingsKey("preferredLanguage"), "French")
+
+		finishWrite()
+		await clearing
+		assert.equal(tab.getGlobalSettingsKey("mode"), "plan")
+
+		// A read that starts after the write has finished is trusted again
+		readTaskSettings.resolves({ mode: "act" } as any)
+		await tab.loadTaskSettings("task-a")
+		assert.equal(tab.getGlobalSettingsKey("mode"), "act")
+	})
+
+	it("reloads the task settings of every session after the state manager is re-initialized", async () => {
+		const { manager, readTaskSettings } = createInitializedManager()
+		sinon.stub(StateManager, "initialize").callsFake(async () => {
+			Object.assign(manager, { isInitialized: true, globalStateCache: { taskHistory: [], preferredLanguage: "English" } })
+			return manager
+		})
+		readTaskSettings.callsFake(
+			async (taskId: string) => ({ preferredLanguage: taskId === "task-a" ? "French" : "German" }) as any,
+		)
+		const sidebar = manager.forSession("sidebar")
+		const tabOne = manager.forSession("tab-1", { isolated: true })
+		const tabTwo = manager.forSession("tab-2", { isolated: true })
+		await sidebar.loadTaskSettings("task-a")
+		await tabOne.loadTaskSettings("task-b")
+		await tabTwo.loadTaskSettings("task-b")
+		tabOne.setScopedSetting("mode", "plan")
+		readTaskSettings.resetHistory()
+
+		await manager.reInitialize()
+
+		// Without the reload every session would read the global value
+		assert.equal(sidebar.getGlobalSettingsKey("preferredLanguage"), "French")
+		assert.equal(tabOne.getGlobalSettingsKey("preferredLanguage"), "German")
+		assert.equal(tabTwo.getGlobalSettingsKey("preferredLanguage"), "German")
+		assert.equal(manager.getGlobalSettingsKey("preferredLanguage"), "English")
+		// Two sessions share task-b, which is read once
+		assert.deepEqual(readTaskSettings.args.map(([taskId]) => taskId).sort(), ["task-a", "task-b"])
+		assert.deepEqual(tabOne.getScopeOverrides(), { mode: "plan" })
+	})
+
 	it("notifies every registered listener and removes only the caller's on unsubscribe", async () => {
 		const { manager } = createInitializedManager()
 		const first = sinon.spy()

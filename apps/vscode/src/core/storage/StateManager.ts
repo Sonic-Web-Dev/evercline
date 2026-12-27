@@ -156,6 +156,16 @@ export class StateManager {
 	// Debounced persistence state
 	private pendingGlobalState = new Set<GlobalStateAndSettingsKey>()
 	private pendingTaskState = new Map<string, Set<SettingsKey>>()
+	/**
+	 * Keys of a task that keep their cached value when a disk read of its settings returns.
+	 * One set per read in flight; see loadTaskSettingsInto().
+	 */
+	private readonly taskKeysNewerThanRead = new Map<string, Set<Set<SettingsKey>>>()
+	/**
+	 * Keys of a task that a closing session is writing to disk and that are no longer pending.
+	 * One set per write in flight; see clearTaskSettingsFor() and loadTaskSettingsInto().
+	 */
+	private readonly taskKeysBeingSaved = new Map<string, Set<Set<SettingsKey>>>()
 	private pendingSecrets = new Set<SecretKey>()
 	private pendingWorkspaceState = new Set<LocalStateKey>()
 	private persistenceTimeout: NodeJS.Timeout | null = null
@@ -575,6 +585,12 @@ export class StateManager {
 
 		// Update cache immediately for instant access
 		Object.assign(this.taskSettingsFor(taskId), updates)
+		// A disk read of this task that is still in flight returns older values for these keys
+		for (const newerKeys of this.taskKeysNewerThanRead.get(taskId) ?? []) {
+			for (const key of Object.keys(updates)) {
+				newerKeys.add(key as SettingsKey)
+			}
+		}
 		// A session with no task loaded adopts the one being written, so the values are readable straight away.
 		if (!scope.taskId) {
 			scope.taskId = taskId
@@ -598,13 +614,39 @@ export class StateManager {
 		}
 
 		scope.taskId = taskId
+		// Keys whose cached value is newer than what the read below returns: those another session changed
+		// and has not persisted yet, and those written while the read is in flight (added by writeTaskSettings).
+		// A write can be persisted before the read returns, so the pending keys alone do not identify them.
+		const newerKeys = new Set<SettingsKey>(this.pendingTaskState.get(taskId))
+		// Keys a closing session is still writing are no longer pending, but the file may not have them yet
+		for (const savingKeys of this.taskKeysBeingSaved.get(taskId) ?? []) {
+			for (const key of savingKeys) {
+				newerKeys.add(key)
+			}
+		}
+		let readsInFlight = this.taskKeysNewerThanRead.get(taskId)
+		if (!readsInFlight) {
+			readsInFlight = new Set()
+			this.taskKeysNewerThanRead.set(taskId, readsInFlight)
+		}
+		readsInFlight.add(newerKeys)
 		try {
 			const taskSettings = await readTaskSettingsFromStorage(taskId)
-			// Populate task cache with loaded settings
-			Object.assign(this.taskSettingsFor(taskId), taskSettings)
+			// Populate task cache with loaded settings, except the keys that have a newer cached value
+			const cached = this.taskSettingsFor(taskId)
+			for (const [key, value] of Object.entries(taskSettings)) {
+				if (!newerKeys.has(key as SettingsKey)) {
+					Object.assign(cached, { [key]: value })
+				}
+			}
 		} catch (error) {
 			// If reading fails, just use empty cache
 			Logger.error("[StateManager] Failed to load task settings, defaulting to globally selected settings.", error)
+		} finally {
+			readsInFlight.delete(newerKeys)
+			if (readsInFlight.size === 0) {
+				this.taskKeysNewerThanRead.delete(taskId)
+			}
 		}
 	}
 
@@ -619,10 +661,23 @@ export class StateManager {
 		const pendingKeys = this.pendingTaskState.get(taskId)
 		this.pendingTaskState.delete(taskId)
 		if (pendingKeys && pendingKeys.size > 0) {
+			// A load of this task that starts before the write finishes can still read the old file,
+			// so it has to keep the cached values of these keys (they are no longer pending).
+			let savesInFlight = this.taskKeysBeingSaved.get(taskId)
+			if (!savesInFlight) {
+				savesInFlight = new Set()
+				this.taskKeysBeingSaved.set(taskId, savesInFlight)
+			}
+			savesInFlight.add(pendingKeys)
 			try {
 				await this.persistTaskStateBatch(new Map([[taskId, pendingKeys]]))
 			} catch (error) {
 				Logger.error("[StateManager] Failed to persist task settings before clearing:", error)
+			} finally {
+				savesInFlight.delete(pendingKeys)
+				if (savesInFlight.size === 0) {
+					this.taskKeysBeingSaved.delete(taskId)
+				}
 			}
 		}
 
@@ -1175,6 +1230,16 @@ export class StateManager {
 		// If there's an active task, reload its settings
 		if (currentTaskId) {
 			await this.loadTaskSettings(currentTaskId)
+		}
+
+		// Sessions keep their task across disposal, but dispose() drops every cached task setting.
+		// Reload each distinct task a session still has open, so it does not fall back to global settings.
+		const reloadedTaskIds = new Set<string>(currentTaskId ? [currentTaskId] : [])
+		for (const scope of this.sessionScopes.values()) {
+			if (scope.taskId && !reloadedTaskIds.has(scope.taskId)) {
+				reloadedTaskIds.add(scope.taskId)
+				await this.loadTaskSettingsInto(scope, scope.taskId)
+			}
 		}
 	}
 
