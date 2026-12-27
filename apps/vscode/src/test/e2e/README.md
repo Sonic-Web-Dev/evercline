@@ -114,7 +114,7 @@ import { expect } from "@playwright/test"
 import { e2e } from "./utils/helpers"
 
 e2e("Test description", async ({ sidebar, helper, page }) => {
-  // Sign in to Cline
+  // Complete the welcome view (sets up a provider that points at the mock API server)
   await helper.signin(sidebar)
   
   // Test interactions
@@ -149,10 +149,22 @@ The test fixtures provide the following objects:
 
 ### Common Patterns
 
-#### Authentication
+#### Welcome View and Provider Setup
+
+There is no account login. A fresh profile starts on the welcome view, which asks for an API provider.
+`helper.signin` selects the OpenAI Compatible provider, points it at the mock API server
+(`E2ETestHelper.MOCK_API_BASE_URL`, with `MOCK_API_KEY` and `MOCK_MODEL_ID`), and clicks "Let's go!".
+
 ```typescript
-// Sign in with test API key
+// Complete the welcome view so the test starts in the chat view
 await helper.signin(sidebar)
+```
+
+Each provider field saves the whole API configuration after a short debounce. When a test fills
+provider fields itself, use `E2ETestHelper.fillProviderField` so each value is saved before the next one:
+
+```typescript
+await E2ETestHelper.fillProviderField(sidebar, apiKeyInput, "test-api-key")
 ```
 
 #### Chat Interactions
@@ -222,6 +234,8 @@ The test environment includes:
   - Runs on `http://localhost:7777`
   - Provides mock responses for Cline API calls
   - Supports authentication, chat completions, and user management
+  - Tests reach it through the OpenAI Compatible provider with base URL `http://localhost:7777/api/v1`
+    and the mock user's token as the API key (see `helper.signin`)
 
 - **Test Workspaces:**
   - Single-root workspace with HTML, TypeScript, and README files
