@@ -173,8 +173,14 @@ export async function explainChanges(controller: Controller, request: ExplainCha
 		const apiConversationHistory = messageStateHandler.getApiConversationHistory()
 		const conversationSummary = stringifyConversationHistory(apiConversationHistory)
 
-		// Set up the comment controller with reply handler
-		const commentController = await setupCommentController(apiConfiguration, changedFiles, conversationSummary)
+		// Set up the comment controller with reply handler. The comments belong to this session,
+		// so another session explaining its own changes keeps its comments.
+		const commentController = await setupCommentController(
+			apiConfiguration,
+			changedFiles,
+			conversationSummary,
+			controller.stateManager.getSessionId?.(),
+		)
 
 		// Build the diff content for the AI
 		const diffContent = buildDiffContent(changedFiles)

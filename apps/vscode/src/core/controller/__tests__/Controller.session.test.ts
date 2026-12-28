@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert"
 import { EmptyRequest } from "@shared/proto/cline/common"
 import { afterEach, describe, it } from "mocha"
 import sinon from "sinon"
+import * as coreApi from "@/core/api"
 import * as disk from "@/core/storage/disk"
 import { StateManager } from "@/core/storage/StateManager"
 import { ClineAccountService } from "@/services/account/ClineAccountService"
@@ -9,6 +10,7 @@ import { AuthService } from "@/services/auth/AuthService"
 import { OcaAuthService } from "@/services/auth/oca/OcaAuthService"
 import { BannerService } from "@/services/banner/BannerService"
 import type { ClineExtensionContext } from "@/shared/cline"
+import type { ExtensionState } from "@/shared/ExtensionMessage"
 import { Session } from "@/shared/services/Session"
 import type { StorageContext } from "@/shared/storage/storage-context"
 import { Controller } from "../index"
@@ -65,6 +67,18 @@ async function subscribeToChatButton(controller: Controller) {
 	await subscribeToChatButtonClicked(controller, EmptyRequest.create({}), stream)
 	subscribedControllers.push(controller)
 	return stream
+}
+
+// A change to inherited settings is announced by a timer, after the code that made it has finished
+function afterAnnouncements(): Promise<void> {
+	return new Promise((resolve) => setTimeout(resolve, 5))
+}
+
+// A running task, as far as a handler rebuild is concerned
+function attachTask(controller: Controller, ulid: string) {
+	const task = { ulid, api: { rebuilt: false } as unknown }
+	controller.task = task as unknown as Controller["task"]
+	return task
 }
 
 describe("Controller sessions", () => {
@@ -146,12 +160,15 @@ describe("Controller sessions", () => {
 		const { owner, mcpHub } = createOwner()
 		const listeners = (manager as any).externalChangeListeners as Set<unknown>
 		const listenersBefore = listeners.size
+		const sharedSettingsListeners = (manager as any).sharedSettingsChangeListeners as Set<unknown>
+		const sharedSettingsListenersBefore = sharedSettingsListeners.size
 		const tab = createTabController(owner)
 		const tabState = tab.stateManager
 		tabState.setScopedSetting("mode", "plan")
 		const ownerStream = await subscribeToChatButton(owner)
 		const tabStream = await subscribeToChatButton(tab)
 		assert.equal(listeners.size, listenersBefore + 1)
+		assert.equal(sharedSettingsListeners.size, sharedSettingsListenersBefore + 1)
 
 		await tab.dispose()
 
@@ -159,6 +176,7 @@ describe("Controller sessions", () => {
 		sinon.assert.notCalled(mcpHub.dispose)
 		sinon.assert.calledOnce(removeSession)
 		assert.equal(listeners.size, listenersBefore)
+		assert.equal(sharedSettingsListeners.size, sharedSettingsListenersBefore)
 
 		await sendChatButtonClickedEvent(tab)
 		await sendChatButtonClickedEvent(owner)
@@ -169,6 +187,90 @@ describe("Controller sessions", () => {
 		const reopened = manager.forSession("tab-1", { isolated: true })
 		assert.notEqual(reopened, tabState)
 		assert.deepEqual(reopened.getScopeOverrides(), {})
+	})
+
+	it("refreshes a tab that follows the global model when another session changes it, and leaves a tab that overrides it alone", async () => {
+		const manager = installStateManager()
+		installSharedServices()
+		manager.setGlobalState("mode", "act")
+		manager.setGlobalState("actModeApiModelId", "old-model")
+		const { owner } = createOwner()
+		const following = createTabController(owner, "tab-follows")
+		const overriding = createTabController(owner, "tab-overrides")
+		overriding.stateManager.setScopedSettingsBatch({ actModeApiModelId: "tab-model" })
+		await afterAnnouncements()
+		const followingPost = sinon.stub(following, "postStateToWebview").resolves()
+		const overridingPost = sinon.stub(overriding, "postStateToWebview").resolves()
+		const rebuiltHandler = { rebuilt: true }
+		const buildApiHandler = sinon.stub(coreApi, "buildApiHandler").returns(rebuiltHandler as never)
+		const followingTask = attachTask(following, "ulid-follows")
+		const overridingTask = attachTask(overriding, "ulid-overrides")
+
+		// What the sidebar does when the user picks another model
+		manager.setScopedSettingsBatch({ actModeApiModelId: "new-model" })
+		await afterAnnouncements()
+
+		// The following tab shows the new model and its running task uses it
+		sinon.assert.calledOnce(followingPost)
+		assert.equal(followingTask.api, rebuiltHandler)
+		sinon.assert.calledOnce(buildApiHandler)
+		const [configuration, mode] = buildApiHandler.firstCall.args
+		assert.equal(configuration.actModeApiModelId, "new-model")
+		assert.equal(configuration.ulid, "ulid-follows")
+		assert.equal(mode, "act")
+		// The tab with its own model keeps it, and is not disturbed
+		sinon.assert.notCalled(overridingPost)
+		assert.deepEqual(overridingTask.api, { rebuilt: false })
+		assert.equal(overriding.stateManager.getApiConfiguration().actModeApiModelId, "tab-model")
+	})
+
+	it("rebuilds the handler of a tab that follows the global mode when that mode changes, and not of a tab with its own mode", async () => {
+		const manager = installStateManager()
+		installSharedServices()
+		manager.setGlobalState("mode", "act")
+		const { owner } = createOwner()
+		const following = createTabController(owner, "tab-follows")
+		const ownMode = createTabController(owner, "tab-own-mode")
+		ownMode.stateManager.setScopedSetting("mode", "act")
+		sinon.stub(following, "postStateToWebview").resolves()
+		const ownModePost = sinon.stub(ownMode, "postStateToWebview").resolves()
+		const buildApiHandler = sinon.stub(coreApi, "buildApiHandler").returns({ rebuilt: true } as never)
+		attachTask(following, "ulid-follows")
+		attachTask(ownMode, "ulid-own-mode")
+
+		// What the sidebar does when the user switches to Plan mode
+		manager.setScopedSetting("mode", "plan")
+		await afterAnnouncements()
+
+		sinon.assert.calledOnce(buildApiHandler)
+		const [configuration, mode] = buildApiHandler.firstCall.args
+		assert.equal(configuration.ulid, "ulid-follows")
+		assert.equal(mode, "plan")
+		sinon.assert.notCalled(ownModePost)
+		assert.equal(ownMode.stateManager.getGlobalSettingsKey("mode"), "act")
+	})
+
+	it("refreshes the other sessions after one changes a setting they share, without sending its own state twice", async () => {
+		installStateManager()
+		installSharedServices()
+		const { owner } = createOwner()
+		const changing = createTabController(owner, "tab-1")
+		const other = createTabController(owner, "tab-2")
+		const changingState = sinon.stub(changing, "getStateToPostToWebview").resolves({} as ExtensionState)
+		const otherState = sinon.stub(other, "getStateToPostToWebview").resolves({} as ExtensionState)
+		const buildApiHandler = sinon.stub(coreApi, "buildApiHandler")
+		const otherTask = attachTask(other, "ulid-2")
+
+		// What a settings update does: write the shared setting, then send this session's state
+		changing.stateManager.setGlobalState("preferredLanguage", "French")
+		await changing.postStateToWebview()
+		await afterAnnouncements()
+
+		sinon.assert.calledOnce(changingState)
+		sinon.assert.calledOnce(otherState)
+		// The language does not change which model a task talks to
+		sinon.assert.notCalled(buildApiHandler)
+		assert.deepEqual(otherTask.api, { rebuilt: false })
 	})
 
 	it("closing a controller that owns its services disposes them and removes its subscriptions", async () => {

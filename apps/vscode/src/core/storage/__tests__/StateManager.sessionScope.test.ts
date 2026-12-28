@@ -3,7 +3,7 @@ import { afterEach, describe, it } from "mocha"
 import sinon from "sinon"
 import type { StorageContext } from "@/shared/storage/storage-context"
 import * as disk from "../disk"
-import { StateManager } from "../StateManager"
+import { type SharedSettingsChangeEvent, StateManager } from "../StateManager"
 
 const managers: StateManager[] = []
 
@@ -22,6 +22,11 @@ function createInitializedManager() {
 	const readTaskSettings = sinon.stub(disk, "readTaskSettingsFromStorage").resolves({} as any)
 	managers.push(manager)
 	return { manager, writeTaskSettings, readTaskSettings }
+}
+
+// A change to inherited settings is announced by a timer, after the code that made it has finished
+function afterAnnouncements(): Promise<void> {
+	return new Promise((resolve) => setTimeout(resolve, 5))
 }
 
 describe("StateManager session scopes", () => {
@@ -392,5 +397,99 @@ describe("StateManager session scopes", () => {
 		await notify()
 		sinon.assert.calledOnce(first)
 		sinon.assert.calledTwice(second)
+	})
+
+	it("announces a changed global setting to the sessions that inherit it, and not to one that overrides it", async () => {
+		const { manager } = createInitializedManager()
+		manager.setGlobalState("actModeApiModelId", "old-model")
+		manager.forSession("tab-follows", { isolated: true })
+		manager.forSession("tab-overrides", { isolated: true }).setScopedSettingsBatch({ actModeApiModelId: "tab-model" })
+		await afterAnnouncements()
+		const events: SharedSettingsChangeEvent[] = []
+		manager.registerCallbacks({ onSharedSettingsChange: (event) => void events.push(event) })
+		const versionBefore = manager.getSharedSettingsVersion()
+
+		// What the sidebar does when the user picks another model
+		manager.setScopedSettingsBatch({ actModeApiModelId: "new-model" })
+
+		// Announced after the caller has finished, not in the middle of its write
+		assert.equal(events.length, 0)
+		assert.equal(manager.getSharedSettingsVersion(), versionBefore + 1)
+		await afterAnnouncements()
+		assert.equal(events.length, 1)
+		assert.deepEqual([...events[0].keys], ["actModeApiModelId"])
+		assert.equal(events[0].affects(undefined), true)
+		assert.equal(events[0].affects("tab-follows"), true)
+		assert.equal(events[0].affects("tab-overrides"), false)
+		assert.equal(manager.forSession("tab-overrides").getGlobalSettingsKey("actModeApiModelId"), "tab-model")
+	})
+
+	it("announces settings written one after the other in one event", async () => {
+		const { manager } = createInitializedManager()
+		manager.forSession("tab-1", { isolated: true })
+		const listener = sinon.spy()
+		manager.registerCallbacks({ onSharedSettingsChange: listener })
+
+		manager.setGlobalState("actModeApiModelId", "new-model")
+		manager.setGlobalState("preferredLanguage", "French")
+		await afterAnnouncements()
+
+		sinon.assert.calledOnce(listener)
+		const event = listener.firstCall.args[0] as SharedSettingsChangeEvent
+		assert.deepEqual([...event.keys].sort(), ["actModeApiModelId", "preferredLanguage"])
+		assert.equal(event.affects("tab-1"), true)
+	})
+
+	it("does not announce a write that changes no setting any session inherits", async () => {
+		const { manager } = createInitializedManager()
+		manager.setGlobalState("actModeApiModelId", "same-model")
+		manager.forSession("tab-1", { isolated: true })
+		await afterAnnouncements()
+		const listener = sinon.spy()
+		manager.registerCallbacks({ onSharedSettingsChange: listener })
+		const versionBefore = manager.getSharedSettingsVersion()
+
+		// The same value again, and state that is not a setting
+		manager.setGlobalState("actModeApiModelId", "same-model")
+		manager.setGlobalStateBatch({ actModeApiModelId: "same-model" })
+		manager.setGlobalState("welcomeViewCompleted", true)
+		// A tab's own choice stays in the tab
+		manager.forSession("tab-1").setScopedSettingsBatch({ actModeApiModelId: "tab-model" })
+		await afterAnnouncements()
+
+		sinon.assert.notCalled(listener)
+		assert.equal(manager.getSharedSettingsVersion(), versionBefore)
+	})
+
+	it("does not announce a changed global setting that a project pin outranks in every session", async () => {
+		const { manager } = createInitializedManager()
+		Object.assign(manager, { projectProfileCache: { model: { actModeApiModelId: "pinned-model" } } })
+		manager.forSession("tab-1", { isolated: true })
+		const listener = sinon.spy()
+		manager.registerCallbacks({ onSharedSettingsChange: listener })
+
+		manager.setGlobalState("actModeApiModelId", "new-model")
+		await afterAnnouncements()
+
+		sinon.assert.notCalled(listener)
+		assert.equal(manager.forSession("tab-1").getGlobalSettingsKey("actModeApiModelId"), "pinned-model")
+	})
+
+	it("stops announcing to a listener that unsubscribed, and keeps announcing when a listener fails", async () => {
+		const { manager } = createInitializedManager()
+		const removed = sinon.spy()
+		const failing = sinon.stub().rejects(new Error("listener failed"))
+		const remaining = sinon.spy()
+		const unsubscribe = manager.registerCallbacks({ onSharedSettingsChange: removed })
+		manager.registerCallbacks({ onSharedSettingsChange: failing })
+		manager.registerCallbacks({ onSharedSettingsChange: remaining })
+
+		unsubscribe()
+		manager.setGlobalState("actModeApiModelId", "new-model")
+		await afterAnnouncements()
+
+		sinon.assert.notCalled(removed)
+		sinon.assert.calledOnce(failing)
+		sinon.assert.calledOnce(remaining)
 	})
 })

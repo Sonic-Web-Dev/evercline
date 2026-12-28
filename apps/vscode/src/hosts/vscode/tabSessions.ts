@@ -9,7 +9,7 @@ import { ExtensionRegistryInfo } from "@/registry"
 import { telemetryService } from "@/services/telemetry"
 import { ShowMessageType } from "@/shared/proto/host/window"
 import { Logger } from "@/shared/services/Logger"
-import { parseTabRestoreState, type TabRestoreState } from "@/shared/TabRestoreState"
+import { hasSavedCwd, parseTabRestoreState, type TabRestoreState } from "@/shared/TabRestoreState"
 import { isDirectory } from "@/utils/fs"
 import { VscodeWebviewProvider } from "./VscodeWebviewProvider"
 
@@ -141,7 +141,18 @@ export async function restoreTabSession(
 	if (!restore) {
 		Logger.log("[Cline] No usable saved state for a restored EverCline tab, starting a new session in it")
 	}
-	if (restore?.cwd && !(await isDirectory(restore.cwd))) {
+	if (restore && !restore.cwd && hasSavedCwd(savedState)) {
+		// The tab had its own folder, but what was saved for it is not a path that can be restored
+		// (a relative path, for example). As with a folder that is gone, the tab's task worked on
+		// that folder's files, so the tab comes back in the workspace without the task.
+		Logger.warn("[Cline] The saved working directory of a restored EverCline tab is not usable")
+		HostProvider.window.showMessage({
+			type: ShowMessageType.WARNING,
+			message:
+				"The folder of an EverCline tab could not be restored. The tab was reopened in the workspace without its previous task.",
+		})
+		restore = { ...restore, taskId: undefined }
+	} else if (restore?.cwd && !(await isDirectory(restore.cwd))) {
 		// The tab's task worked in that folder. Reopening it in the workspace would point it at
 		// other files, so the tab comes back in the workspace without the task.
 		Logger.warn(`[Cline] Working directory ${restore.cwd} of a restored EverCline tab no longer exists`)

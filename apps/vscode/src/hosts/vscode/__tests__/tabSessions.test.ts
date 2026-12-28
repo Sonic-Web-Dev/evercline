@@ -139,7 +139,7 @@ function makeFolder(name = "service-a"): string {
 }
 
 // What a tab's webview saved before the window reloaded
-function savedState(extra: { cwd?: string } = {}) {
+function savedState(extra: { cwd?: unknown } = {}) {
 	return {
 		version: TAB_RESTORE_STATE_VERSION,
 		sessionId: "tab-abc",
@@ -309,6 +309,63 @@ describe("Editor tab sessions in VS Code", () => {
 			assert.equal(message.type, ShowMessageType.WARNING)
 			assert.ok(message.message.includes(missing))
 			assert.equal(panel.title, "EverCline")
+		})
+
+		for (const [description, cwd] of [
+			["is a relative path", "../other"],
+			["is a relative path in the current directory", "."],
+			["is not a path", 7],
+			["is empty", ""],
+			["is null", null],
+		] as const) {
+			it(`reopens the tab in the workspace, without its task, when its saved folder ${description}`, async () => {
+				const { created } = installProviders()
+				const panel = fakePanel("EverCline: other")
+
+				await restoreTabSession(context, asPanel(panel), savedState({ cwd }))
+
+				// The tab is still the same session, with its own mode and model settings
+				assert.deepEqual(created[0].options, { kind: "tab", sessionId: "tab-abc", cwd: undefined })
+				sinon.assert.calledOnce(created[0].controller.restoreTabSession)
+				const restored = created[0].controller.restoreTabSession.firstCall.args[0]
+				assert.equal(restored.sessionId, "tab-abc")
+				assert.deepEqual(restored.overrides, { mode: "plan" })
+				// Its task worked on the files of a folder that cannot be restored
+				assert.equal(restored.taskId, undefined)
+				assert.equal(restored.cwd, undefined)
+
+				sinon.assert.calledOnce(showMessage)
+				const [message] = showMessage.firstCall.args
+				assert.equal(message.type, ShowMessageType.WARNING)
+				assert.ok(message.message.includes("could not be restored"))
+				assert.ok(message.message.includes("without its previous task"))
+				assert.equal(panel.title, "EverCline")
+			})
+		}
+
+		it("keeps the task of a tab that never had a folder of its own", async () => {
+			const { created } = installProviders()
+			const panel = fakePanel()
+
+			// A workspace tab saves no folder. After a round trip through JSON the key is absent.
+			await restoreTabSession(context, asPanel(panel), JSON.parse(JSON.stringify(savedState({ cwd: undefined }))))
+
+			const restored = created[0].controller.restoreTabSession.firstCall.args[0]
+			assert.equal(restored.taskId, "task-1")
+			sinon.assert.notCalled(showMessage)
+		})
+
+		it("does not warn about a folder when the saved session id is already in use", async () => {
+			const { created } = installProviders()
+			instanceBySessionId.withArgs("tab-abc").returns({} as unknown as WebviewProvider)
+			const panel = fakePanel("EverCline: other")
+
+			await restoreTabSession(context, asPanel(panel), savedState({ cwd: "../other" }))
+
+			// The tab starts as a new session, so there is no task to leave out
+			assert.deepEqual(created[0].options, { kind: "tab", sessionId: undefined, cwd: undefined })
+			sinon.assert.notCalled(created[0].controller.restoreTabSession)
+			sinon.assert.notCalled(showMessage)
 		})
 
 		for (const [failAt, description] of [

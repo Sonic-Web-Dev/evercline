@@ -68,13 +68,16 @@ export async function openDiffView(title: string, changedFiles: ChangedFile[]): 
 
 /**
  * Set up the comment controller and reply handler
+ * @param sessionId The session that explains the changes (StateManager.getSessionId() of its state manager).
+ * Each session has its own comments, so clearing them here leaves the comments of other sessions in place.
  */
 export async function setupCommentController(
 	apiConfiguration: ApiConfiguration,
 	changedFiles: ChangedFile[],
 	conversationContext: string,
+	sessionId?: string,
 ) {
-	const commentController = HostProvider.get().createCommentReviewController()
+	const commentController = HostProvider.get().createCommentReviewController(sessionId)
 	commentController.clearAllComments()
 
 	// Ensure the Comments panel won't auto-open when we add comments

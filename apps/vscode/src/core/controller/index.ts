@@ -13,7 +13,7 @@ import type { ChatContent } from "@shared/ChatContent"
 import type { ExtensionState, Platform } from "@shared/ExtensionMessage"
 import type { HistoryItem } from "@shared/HistoryItem"
 import type { McpMarketplaceCatalog, McpMarketplaceItem } from "@shared/mcp"
-import { ApiHandlerSettingsKeys, type Settings } from "@shared/storage/state-keys"
+import { ApiHandlerSettingsKeys, type Settings, type SettingsKey } from "@shared/storage/state-keys"
 import type { Mode } from "@shared/storage/types"
 import { TAB_RESTORE_STATE_VERSION, type TabRestoreState } from "@shared/TabRestoreState"
 import type { TelemetrySetting } from "@shared/TelemetrySetting"
@@ -136,6 +136,8 @@ export class Controller {
 	private readonly sessionCwd?: string
 	private unregisterStateCallbacks?: () => void
 	private unregisterBannerSession?: () => void
+	/** Value of StateManager.getSharedSettingsVersion() when this session last started sending its state. */
+	private postedSharedSettingsVersion?: number
 
 	// NEW: Add workspace manager (optional initially)
 	private workspaceManager?: WorkspaceRootManager
@@ -240,6 +242,14 @@ export class Controller {
 					this.task.api = buildApiHandler({ ...apiConfiguration, ulid: this.task.ulid }, currentMode)
 				}
 				await this.postStateToWebview()
+			},
+			onSharedSettingsChange: async (event) => {
+				// A session refreshes only itself after it changes a setting. When another session
+				// changed one this session inherits (the sidebar picked the model an editor tab
+				// follows), this session has to pick the new value up as well.
+				if (event.affects(this.stateManager.getSessionId())) {
+					await this.refreshAfterSharedSettingsChange(event.keys)
+				}
 			},
 		})
 		this.accountService = ClineAccountService.getInstance()
@@ -1093,9 +1103,28 @@ export class Controller {
 	}
 
 	async postStateToWebview() {
+		// Read before the state is built: a setting changed while it is being built needs another update
+		this.postedSharedSettingsVersion = this.stateManager.getSharedSettingsVersion?.()
 		const state = await this.getStateToPostToWebview()
 		// Only this session's webview receives its state
 		await sendStateUpdate(state, this)
+	}
+
+	/**
+	 * Apply a change to settings this session inherits from global state, made by any session.
+	 * The session's own overrides are untouched: they still outrank the inherited values.
+	 */
+	private async refreshAfterSharedSettingsChange(keys: ReadonlySet<SettingsKey>): Promise<void> {
+		// A running task keeps its API handler until it is rebuilt, so it would keep using the old model
+		const changesApiHandler = keys.has("mode") || ApiHandlerSettingsKeys.some((key) => keys.has(key))
+		if (this.task && changesApiHandler) {
+			const currentMode = this.stateManager.getGlobalSettingsKey("mode")
+			this.task.api = buildApiHandler({ ...this.stateManager.getApiConfiguration(), ulid: this.task.ulid }, currentMode)
+		}
+		// The session that made the change has already sent its state with the new values
+		if (this.postedSharedSettingsVersion !== this.stateManager.getSharedSettingsVersion?.()) {
+			await this.postStateToWebview()
+		}
 	}
 
 	async getStateToPostToWebview(): Promise<ExtensionState> {
@@ -1169,8 +1198,9 @@ export class Controller {
 		const version = ExtensionRegistryInfo.version
 		const clineConfig = ClineEnv.config()
 		const environment = clineConfig.environment
-		const banners = BannerService.get().getActiveBanners() ?? []
-		const welcomeBanners = BannerService.get().getWelcomeBanners() ?? []
+		// Provider-targeted banners follow this session's provider and mode, not the sidebar's
+		const banners = BannerService.get().getActiveBanners(this.stateManager) ?? []
+		const welcomeBanners = BannerService.get().getWelcomeBanners(this.stateManager) ?? []
 
 		// Check OpenAI Codex authentication status
 		const { openAiCodexOAuthManager } = await import("@/integrations/openai-codex/oauth")

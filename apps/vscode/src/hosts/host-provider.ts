@@ -152,9 +152,11 @@ export type WebviewProviderCreator = () => WebviewProvider
 export type DiffViewProviderCreator = () => DiffViewProvider
 
 /**
- * A function that creates CommentReviewController instances
+ * A function that returns the CommentReviewController of a session.
+ * Review comments belong to the session that explains the changes, so that several sessions can do so at once.
+ * @param sessionId The session the comments are for; omitted for the session that has no id of its own
  */
-export type CommentReviewControllerCreator = () => CommentReviewController
+export type CommentReviewControllerCreator = (sessionId?: string) => CommentReviewController
 
 export type LogToChannel = (message: string) => void
 

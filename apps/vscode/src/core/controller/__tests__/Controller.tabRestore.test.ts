@@ -38,14 +38,16 @@ function installStateManager(): StateManager {
 
 // The process-wide services a tab session looks up, and what the state payload reads besides settings
 function installSharedServices() {
-	sinon.stub(BannerService, "get").returns({
+	const banners = {
 		addSession: () => () => undefined,
-		getActiveBanners: () => [],
-		getWelcomeBanners: () => [],
-	} as unknown as BannerService)
+		getActiveBanners: sinon.stub().returns([]),
+		getWelcomeBanners: sinon.stub().returns([]),
+	}
+	sinon.stub(BannerService, "get").returns(banners as unknown as BannerService)
 	sinon.stub(ClineAccountService, "getInstance").returns({} as ClineAccountService)
 	sinon.stub(ClineEnv, "config").returns({ environment: "production" } as ReturnType<typeof ClineEnv.config>)
 	sinon.stub(openAiCodexOAuthManager, "isAuthenticated").resolves(false)
+	return { banners }
 }
 
 // An editor tab session that borrows its process-wide services, as it does in the extension
@@ -128,6 +130,41 @@ describe("Restoring an editor tab session", () => {
 			sinon.assert.calledOnce(stream)
 			const lastState = JSON.parse(stream.lastCall.args[0].stateJson)
 			assert.equal(lastState.tabRestoreState.taskId, "task-1")
+		})
+
+		it("sends each session the banners for its own provider", async () => {
+			const manager = installStateManager()
+			const { banners } = installSharedServices()
+			// A banner service that answers with one banner named after the asking session's provider
+			const bannerFor = (prefix: string) => (state: StateManager) => [
+				{ id: `${prefix}_${state.getApiConfiguration().actModeApiProvider}`, title: "", description: "", actions: [] },
+			]
+			banners.getActiveBanners.callsFake(bannerFor("bnr"))
+			banners.getWelcomeBanners.callsFake(bannerFor("welcome"))
+			manager.setGlobalState("actModeApiProvider", "anthropic")
+			const tab = createTabController("tab-1")
+			tab.stateManager.setScopedSettingsBatch({ actModeApiProvider: "openrouter" })
+			const primary = createPrimaryController(manager)
+
+			const tabState = await tab.getStateToPostToWebview()
+			const primaryState = await primary.getStateToPostToWebview()
+
+			assert.deepEqual(
+				tabState.banners?.map((banner) => banner.id),
+				["bnr_openrouter"],
+			)
+			assert.deepEqual(
+				tabState.welcomeBanners?.map((banner) => banner.id),
+				["welcome_openrouter"],
+			)
+			assert.deepEqual(
+				primaryState.banners?.map((banner) => banner.id),
+				["bnr_anthropic"],
+			)
+			assert.deepEqual(
+				primaryState.welcomeBanners?.map((banner) => banner.id),
+				["welcome_anthropic"],
+			)
 		})
 
 		it("gives a controller that is not a tab nothing to save", async () => {

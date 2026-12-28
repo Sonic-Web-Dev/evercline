@@ -1,5 +1,7 @@
 import { strict as assert } from "node:assert"
 import * as controllerModule from "@core/controller/index"
+import { onDidFocusWebview } from "@core/controller/ui/onDidFocusWebview"
+import { EmptyRequest } from "@shared/proto/cline/common"
 import { afterEach, describe, it } from "mocha"
 import sinon from "sinon"
 import type { ClineExtensionContext } from "@/shared/cline"
@@ -134,6 +136,24 @@ describe("WebviewProvider registry", () => {
 		// A session that is already closed cannot become the active one again
 		tab.markActive()
 		assert.equal(WebviewProvider.getLastActiveInstance(), primary)
+	})
+
+	it("makes the session whose webview gained focus the last active one", async () => {
+		installFakeController()
+		const primary = createProvider()
+		const tab = createProvider({ kind: "tab" })
+		tab.markActive()
+
+		// The user clicks into the sidebar, which was visible all along, so the host reports nothing
+		await onDidFocusWebview(primary.controller, EmptyRequest.create({}))
+		assert.equal(WebviewProvider.getLastActiveInstance(), primary)
+
+		await onDidFocusWebview(tab.controller, EmptyRequest.create({}))
+		assert.equal(WebviewProvider.getLastActiveInstance(), tab)
+
+		// A controller that is not hosted in a webview changes nothing
+		await onDidFocusWebview({} as controllerModule.Controller, EmptyRequest.create({}))
+		assert.equal(WebviewProvider.getLastActiveInstance(), tab)
 	})
 
 	it("prefers the last active session among the visible ones", () => {

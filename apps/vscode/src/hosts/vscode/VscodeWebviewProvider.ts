@@ -7,6 +7,7 @@ import { ExtensionRegistryInfo } from "@/registry"
 import type { ExtensionMessage } from "@/shared/ExtensionMessage"
 import { Logger } from "@/shared/services/Logger"
 import { WebviewMessage } from "@/shared/WebviewMessage"
+import { releaseVscodeCommentReviewSession } from "./review/VscodeCommentReviewController"
 
 /*
 https://github.com/microsoft/vscode-webview-ui-toolkit-samples/blob/main/default/weather-webview/src/providers/WeatherViewProvider.ts
@@ -274,6 +275,15 @@ export class VscodeWebviewProvider extends WebviewProvider implements vscode.Web
 			const x = this.disposables.pop()
 			if (x) {
 				x.dispose()
+			}
+		}
+		// The review comments of an editor tab belong to its session. Once the tab is gone no session
+		// would ever clear them, so they are removed with it. The sidebar's comments are left in place.
+		if (this.kind === "tab") {
+			try {
+				releaseVscodeCommentReviewSession(this.sessionId)
+			} catch (error) {
+				Logger.error(`[VscodeWebviewProvider] Failed to remove the review comments of session ${this.sessionId}:`, error)
 			}
 		}
 		super.dispose()

@@ -121,7 +121,7 @@ VS Code keeps EverCline tabs open across a window reload, and each tab gets its 
 - **Task.** The task that was open in the tab is reopened from History. A task that was running comes back stopped, so click **Resume** to continue it.
 - **Folder.** A tab opened on a folder comes back in that folder.
 
-If the task is no longer in History, the tab comes back empty with its mode and model. If a tab has nothing saved to restore from, it starts as a new session. If the tab's folder no longer exists, a warning is shown and the tab comes back in the workspace without its previous task. It keeps its mode and model, and its title goes back to "EverCline".
+If the task is no longer in History, the tab comes back empty with its mode and model. If a tab has nothing saved to restore from, it starts as a new session. If the tab's folder no longer exists, or the folder that was saved for it is not a path that can be restored (it is not an absolute path, for example), a warning is shown and the tab comes back in the workspace without its previous task. It keeps its mode and model, and its title goes back to "EverCline".
 
 What a tab needs for this is saved with the tab itself by VS Code, not in EverCline's settings files. It holds the tab's mode, model settings, the id of its task, and the path of its folder if it has one. API keys are not part of it. Closing the tab discards it.
 
@@ -149,7 +149,6 @@ Closing a tab ends its session:
 - **Explanation comments in the changes view of a folder tab are not confirmed.** The view is now given each file's path in the folder, which is the path comments are attached to, but this has only been checked in unit tests.
 - **Reopening a task from History runs it in the current session's folder**, which may not be the folder it was started in.
 - **Two sessions in the same folder can edit the same files.** Nothing stops concurrent tasks from overwriting each other's changes, and they share checkpoints. Give concurrent tasks separate folders or separate areas of the codebase.
-- **Banner filtering by provider uses the sidebar's mode**, not the tab's.
 
 ## Backlog
 

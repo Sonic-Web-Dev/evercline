@@ -620,7 +620,8 @@ function setupHostProvider(context: ExtensionContext) {
 
 	const createWebview = () => new VscodeWebviewProvider(context)
 	const createDiffView = () => new VscodeDiffViewProvider()
-	const createCommentReview = () => getVscodeCommentReviewController()
+	// Each session has its own review comments (see VscodeCommentReviewController)
+	const createCommentReview = (sessionId?: string) => getVscodeCommentReviewController(sessionId)
 	const createTerminalManager = () => new VscodeTerminalManager()
 
 	const getCallbackUrl = async (path: string, _preferredPort?: number) => {

@@ -37,6 +37,19 @@ export interface PersistenceErrorEvent {
 	error: Error
 }
 
+/**
+ * A change to settings that sessions inherit from global state, e.g. the model picked in the sidebar.
+ */
+export interface SharedSettingsChangeEvent {
+	/** The settings whose global value changed. */
+	readonly keys: ReadonlySet<SettingsKey>
+	/**
+	 * Whether the session resolves a different value because of the change. A session that
+	 * overrides every changed setting is not affected. Pass undefined for the shared instance.
+	 */
+	affects(sessionId: string | undefined): boolean
+}
+
 export interface SessionScopeOptions {
 	/**
 	 * When true, the session keeps its own mode and model selection in memory instead of
@@ -184,6 +197,14 @@ export class StateManager {
 	// Listeners that sync external state changes with the UI clients (one per session)
 	private readonly externalChangeListeners = new Set<() => void | Promise<void>>()
 
+	// Listeners told when a setting that sessions inherit from global state changed (one per session)
+	private readonly sharedSettingsChangeListeners = new Set<(event: SharedSettingsChangeEvent) => void | Promise<void>>()
+	/** Counts changes to inherited settings, so a session can tell whether it already shows the latest. */
+	private sharedSettingsVersion = 0
+	/** Changes to inherited settings that have not been announced yet; see trackSharedSettingsChange(). */
+	private pendingSharedSettingsChange: { keys: Set<SettingsKey>; sessions: Set<string | undefined> } | null = null
+	private sharedSettingsChangeTimeout: NodeJS.Timeout | null = null
+
 	private constructor(storage: StorageContext) {
 		this.storage = storage
 	}
@@ -248,13 +269,17 @@ export class StateManager {
 	public registerCallbacks(callbacks: {
 		onPersistenceError?: (event: PersistenceErrorEvent) => void | Promise<void>
 		onSyncExternalChange?: () => void | Promise<void>
+		onSharedSettingsChange?: (event: SharedSettingsChangeEvent) => void | Promise<void>
 	}): () => void {
-		const { onPersistenceError, onSyncExternalChange } = callbacks
+		const { onPersistenceError, onSyncExternalChange, onSharedSettingsChange } = callbacks
 		if (onPersistenceError) {
 			this.persistenceErrorListeners.add(onPersistenceError)
 		}
 		if (onSyncExternalChange) {
 			this.externalChangeListeners.add(onSyncExternalChange)
+		}
+		if (onSharedSettingsChange) {
+			this.sharedSettingsChangeListeners.add(onSharedSettingsChange)
 		}
 		// Several sessions register at once, so each caller removes only its own listeners.
 		return () => {
@@ -263,6 +288,82 @@ export class StateManager {
 			}
 			if (onSyncExternalChange) {
 				this.externalChangeListeners.delete(onSyncExternalChange)
+			}
+			if (onSharedSettingsChange) {
+				this.sharedSettingsChangeListeners.delete(onSharedSettingsChange)
+			}
+		}
+	}
+
+	/**
+	 * Number of changes made to settings that sessions inherit from global state.
+	 * A session that read its state at the current number already has every change.
+	 */
+	public getSharedSettingsVersion(): number {
+		return this.sharedSettingsVersion
+	}
+
+	/**
+	 * Call before writing `updates` to global state, then call the returned function after the write.
+	 *
+	 * A session only refreshes itself after it changes a setting. When the setting is one that other
+	 * sessions inherit (the sidebar picks a model that an editor tab follows), those sessions would
+	 * keep showing and using the old value. This records which sessions now resolve a different value
+	 * and announces them once the current call stack has finished, so writes made in a row are
+	 * announced together.
+	 */
+	private trackSharedSettingsChange(updates: Partial<GlobalStateAndSettings>): () => void {
+		const changedKeys = Object.keys(updates).filter(
+			(key): key is SettingsKey => isSettingsKey(key) && !isDeepStrictEqual(this.globalStateCache[key], updates[key]),
+		)
+		if (changedKeys.length === 0) {
+			return () => undefined
+		}
+		const scopes = [this.rootScope, ...this.sessionScopes.values()]
+		const valuesBefore = scopes.map((scope) => changedKeys.map((key) => this.readSetting(scope, key)))
+
+		return () => {
+			this.sharedSettingsVersion++
+			if (!this.pendingSharedSettingsChange) {
+				this.pendingSharedSettingsChange = { keys: new Set(), sessions: new Set() }
+			}
+			const pending = this.pendingSharedSettingsChange
+			for (const key of changedKeys) {
+				pending.keys.add(key)
+			}
+			scopes.forEach((scope, scopeIndex) => {
+				// An override, a project pin or remote config can outrank the global value
+				const resolvesNewValue = changedKeys.some(
+					(key, keyIndex) => !isDeepStrictEqual(this.readSetting(scope, key), valuesBefore[scopeIndex][keyIndex]),
+				)
+				if (resolvesNewValue) {
+					pending.sessions.add(scope === this.rootScope ? undefined : scope.id)
+				}
+			})
+			if (!this.sharedSettingsChangeTimeout) {
+				this.sharedSettingsChangeTimeout = setTimeout(() => this.announceSharedSettingsChange(), 0)
+			}
+		}
+	}
+
+	private announceSharedSettingsChange(): void {
+		this.sharedSettingsChangeTimeout = null
+		const pending = this.pendingSharedSettingsChange
+		this.pendingSharedSettingsChange = null
+		if (!pending || pending.sessions.size === 0) {
+			return
+		}
+		const event: SharedSettingsChangeEvent = {
+			keys: pending.keys,
+			affects: (sessionId) => pending.sessions.has(sessionId),
+		}
+		for (const listener of [...this.sharedSettingsChangeListeners]) {
+			try {
+				void Promise.resolve(listener(event)).catch((error) => {
+					Logger.error("[StateManager] Shared settings change listener failed:", error)
+				})
+			} catch (error) {
+				Logger.error("[StateManager] Shared settings change listener failed:", error)
 			}
 		}
 	}
@@ -297,8 +398,11 @@ export class StateManager {
 			throw new Error(STATE_MANAGER_NOT_INITIALIZED)
 		}
 
+		const announceChange = this.trackSharedSettingsChange({ [key]: value } as Partial<GlobalStateAndSettings>)
+
 		// Update cache immediately for instant access
 		this.globalStateCache[key] = value
+		announceChange()
 
 		// Add to pending persistence set and schedule debounced write
 		this.pendingGlobalState.add(key)
@@ -313,9 +417,12 @@ export class StateManager {
 			throw new Error(STATE_MANAGER_NOT_INITIALIZED)
 		}
 
+		const announceChange = this.trackSharedSettingsChange(updates)
+
 		// Update cache in one go
 		// Using object.assign to because typescript is not able to infer the type of the updates object when using Object.entries
 		Object.assign(this.globalStateCache, updates)
+		announceChange()
 
 		// Then track the keys for persistence
 		Object.keys(updates).forEach((key) => {
@@ -1251,6 +1358,11 @@ export class StateManager {
 			clearTimeout(this.persistenceTimeout)
 			this.persistenceTimeout = null
 		}
+		if (this.sharedSettingsChangeTimeout) {
+			clearTimeout(this.sharedSettingsChangeTimeout)
+			this.sharedSettingsChangeTimeout = null
+		}
+		this.pendingSharedSettingsChange = null
 		// Close file watchers if active
 		if (this.taskHistoryWatcher) {
 			await this.taskHistoryWatcher.close()

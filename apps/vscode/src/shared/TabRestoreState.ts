@@ -68,8 +68,7 @@ export function parseTabRestoreState(value: unknown): TabRestoreState | undefine
 	// Only the shape is checked here. Whether the directory still exists is for the caller to
 	// decide, since this module is also loaded where there is no file system.
 	const { cwd } = value
-	const restoredCwd =
-		typeof cwd === "string" && cwd.length > 0 && cwd.length <= MAX_CWD_LENGTH && !cwd.includes("\0") ? cwd : undefined
+	const restoredCwd = isRestorableCwd(cwd) ? cwd : undefined
 
 	return {
 		version: TAB_RESTORE_STATE_VERSION,
@@ -78,4 +77,28 @@ export function parseTabRestoreState(value: unknown): TabRestoreState | undefine
 		overrides: restoredOverrides as Partial<Settings>,
 		...(restoredCwd ? { cwd: restoredCwd } : {}),
 	}
+}
+
+/**
+ * Whether saved restore data names a working directory at all, usable or not. A tab that works in
+ * the window's workspace saves none.
+ *
+ * When this is true and parseTabRestoreState returned no cwd, the tab had its own folder and that
+ * folder cannot be restored.
+ */
+export function hasSavedCwd(value: unknown): boolean {
+	return isRecord(value) && value.cwd !== undefined
+}
+
+/**
+ * Whether a saved working directory can be restored. It has to be an absolute path: a relative one
+ * would be resolved against whatever directory the extension host happens to run in.
+ */
+function isRestorableCwd(cwd: unknown): cwd is string {
+	if (typeof cwd !== "string" || cwd.length === 0 || cwd.length > MAX_CWD_LENGTH || cwd.includes("\0")) {
+		return false
+	}
+	// A POSIX root, a Windows drive root (C:\ or C:/) or a UNC share. This module is also loaded
+	// where node:path is not available, so the check is done on the text.
+	return cwd.startsWith("/") || /^[a-zA-Z]:[\\/]/.test(cwd) || cwd.startsWith("\\\\")
 }
