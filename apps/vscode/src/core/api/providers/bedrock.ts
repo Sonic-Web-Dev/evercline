@@ -203,7 +203,8 @@ export class AwsBedrockHandler implements ApiHandler {
 			? rawModelId.slice(0, -CLAUDE_SONNET_1M_SUFFIX.length)
 			: rawModelId
 
-		const enable1mContextWindow = rawModelId.endsWith(CLAUDE_SONNET_1M_SUFFIX)
+		const enable1mContextWindow =
+			rawModelId.endsWith(CLAUDE_SONNET_1M_SUFFIX) && !modelId.endsWith("anthropic.claude-opus-5-6")
 
 		const model = this.getModel()
 

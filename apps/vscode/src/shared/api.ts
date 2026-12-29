@@ -599,6 +599,20 @@ export const claudeCodeModels = {
 // https://docs.aws.amazon.com/bedrock/latest/userguide/conversation-inference.html
 export type BedrockModelId = keyof typeof bedrockModels
 export const bedrockDefaultModelId: BedrockModelId = "anthropic.claude-sonnet-5-6"
+// Bedrock Global Standard prices per million tokens. Opus 5.6 includes 1M
+// context at the base rate. Keep the old :1m selector for saved profiles.
+const bedrockOpus56 = {
+	maxTokens: 128_000,
+	contextWindow: 1_000_000,
+	supportsImages: true,
+	supportsPromptCache: true,
+	supportsReasoning: true,
+	supportsGlobalEndpoint: true,
+	inputPrice: 4,
+	outputPrice: 20,
+	cacheWritesPrice: 5,
+	cacheReadsPrice: 0.2,
+}
 export const bedrockModels = {
 	"anthropic.claude-sonnet-5-6": {
 		maxTokens: 128_000,
@@ -625,31 +639,8 @@ export const bedrockModels = {
 		cacheReadsPrice: 0.15,
 		tiers: CLAUDE_SONNET_1M_TIERS,
 	},
-	"anthropic.claude-opus-5-6": {
-		maxTokens: 128_000,
-		contextWindow: 200_000,
-		supportsImages: true,
-		supportsPromptCache: true,
-		supportsReasoning: true,
-		supportsGlobalEndpoint: true,
-		inputPrice: 5.0,
-		outputPrice: 25.0,
-		cacheWritesPrice: 6.25,
-		cacheReadsPrice: 0.25,
-	},
-	"anthropic.claude-opus-5-6:1m": {
-		maxTokens: 128_000,
-		contextWindow: 1_000_000,
-		supportsImages: true,
-		supportsPromptCache: true,
-		supportsReasoning: true,
-		supportsGlobalEndpoint: true,
-		inputPrice: 5.0,
-		outputPrice: 25.0,
-		cacheWritesPrice: 6.25,
-		cacheReadsPrice: 0.25,
-		tiers: CLAUDE_OPUS_1M_TIERS,
-	},
+	"anthropic.claude-opus-5-6": bedrockOpus56,
+	"anthropic.claude-opus-5-6:1m": bedrockOpus56,
 	"anthropic.claude-haiku-5-5": {
 		maxTokens: 128_000,
 		contextWindow: 200_000,

@@ -205,6 +205,41 @@ describe("AwsBedrockHandler", () => {
 	})
 
 	describe("model metadata parity", () => {
+		it("uses flat Global Standard pricing and native 1M context for both Opus 5.6 selectors", () => {
+			for (const id of ["anthropic.claude-opus-5-6", "anthropic.claude-opus-5-6:1m"] as const) {
+				const model = bedrockModels[id]
+				model.should.match({
+					contextWindow: 1_000_000,
+					maxTokens: 128_000,
+					inputPrice: 4,
+					outputPrice: 20,
+					cacheWritesPrice: 5,
+					cacheReadsPrice: 0.2,
+				})
+				model.should.not.have.property("tiers")
+			}
+		})
+
+		it("sends the native global Opus 5.6 ID without the legacy context beta", async () => {
+			for (const apiModelId of ["anthropic.claude-opus-5-6", "anthropic.claude-opus-5-6:1m"]) {
+				const handler = new AwsBedrockHandler({
+					apiModelId,
+					awsRegion: "us-east-1",
+					awsUseCrossRegionInference: true,
+					awsUseGlobalInference: true,
+				})
+				const commands: ConverseStreamCommand[] = []
+				handler["executeConverseStream"] = async function* (command) {
+					commands.push(command)
+				}
+				await collectGeneratorResults(handler.createMessage("system", []))
+				commands.should.have.length(1)
+				const input = commands[0].input
+				should.equal(input.modelId, "global.anthropic.claude-opus-5-6")
+				should.equal((input.additionalModelRequestFields as Record<string, unknown>)?.anthropic_beta, undefined)
+			}
+		})
+
 		it("should mark Bedrock Opus 4.7 variants as global-endpoint capable", () => {
 			bedrockModels["anthropic.claude-opus-4-7"].supportsGlobalEndpoint.should.equal(true)
 			bedrockModels["anthropic.claude-opus-4-7:1m"].supportsGlobalEndpoint.should.equal(true)
