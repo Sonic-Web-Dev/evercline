@@ -1,5 +1,3 @@
-// Import proper AWS SDK types
-
 import type { Tool as AnthropicTool } from "@anthropic-ai/sdk/resources/index"
 import type { ContentBlock, Message, ToolConfiguration } from "@aws-sdk/client-bedrock-runtime"
 import {
@@ -10,11 +8,13 @@ import {
 	InvokeModelWithResponseStreamCommand,
 } from "@aws-sdk/client-bedrock-runtime"
 import { fromNodeProviderChain } from "@aws-sdk/credential-providers"
+import { buildProjectRequestMetadata } from "@core/storage/project-profile"
+import { StateManager } from "@core/storage/StateManager"
 import { type BedrockModelId, bedrockDefaultModelId, bedrockModels, CLAUDE_SONNET_1M_SUFFIX, type ModelInfo } from "@shared/api"
 import { isClaudeOpusAdaptiveThinkingModel, resolveClaudeOpusAdaptiveThinking } from "@shared/utils/reasoning-support"
 import { calculateApiCostOpenAI, calculateApiCostQwen } from "@utils/cost"
-import { buildProjectRequestMetadata } from "@core/storage/project-profile"
 import { ExtensionRegistryInfo } from "@/registry"
+import { priceKey } from "@/services/pricing/bedrock"
 import type { ClineStorageMessage } from "@/shared/messages/content"
 import { Logger } from "@/shared/services/Logger"
 import type { ClineTool } from "@/shared/tools"
@@ -249,11 +249,21 @@ export class AwsBedrockHandler implements ApiHandler {
 		yield* this.createAnthropicMessage(systemPrompt, messages, modelId, model, enable1mContextWindow, abortSignal, tools)
 	}
 
+	private withCurrentPricing(info: ModelInfo): ModelInfo {
+		const { apiModelId, awsBedrockCustomSelected, awsBedrockEndpoint, awsUseCrossRegionInference, awsUseGlobalInference } =
+			this.options
+		if (!apiModelId || awsBedrockCustomSelected || awsBedrockEndpoint) return info
+		const global = !!(info.supportsGlobalEndpoint && awsUseCrossRegionInference && awsUseGlobalInference)
+		const key = priceKey(apiModelId, global)
+		const prices = key ? StateManager.bedrockPricingCache?.lookup(this.getRegion(), key) : undefined
+		return prices ? { ...info, ...prices, tiers: undefined } : info
+	}
+
 	getModel(): { id: string; info: ModelInfo } {
 		const modelId = this.options.apiModelId
 		if (modelId && modelId in bedrockModels) {
 			const id = modelId as BedrockModelId
-			return { id, info: bedrockModels[id] }
+			return { id, info: this.withCurrentPricing(bedrockModels[id]) }
 		}
 
 		const customSelected = this.options.awsBedrockCustomSelected
@@ -750,7 +760,7 @@ export class AwsBedrockHandler implements ApiHandler {
 							cacheReadTokens: cacheReadInputTokens,
 							cacheWriteTokens: cacheWriteInputTokens,
 							totalCost: calculateApiCostOpenAI(
-								modelInfo,
+								this.withCurrentPricing(modelInfo),
 								inputTokens,
 								outputTokens,
 								cacheWriteInputTokens,

@@ -20,6 +20,12 @@ EverCline works fully without any Cline-operated service:
 - **No upstream auto-update.** The CLI never installs upstream `cline` releases; updates are deliberate builds from this repository.
 - **Separate data home.** EverCline stores its data in `~/.evercline` (override with `EVERCLINE_DIR`) and `Documents/EverCline`, never touching official Cline's `~/.cline` or `Documents/Cline`.
 
+## Bedrock cost estimates
+
+When you use a supported Claude model on Bedrock, EverCline checks the [public AWS price list](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/us-east-1/index.json) for your selected region. The request sends the region in the URL and needs no AWS credentials, prompts or workspace files. Estimates use Standard Global or regional rates for input, output, cache reads and five-minute cache writes. Actual charges depend on your AWS agreement.
+
+The CLI and extension share `~/.evercline/data/cache/pricing/bedrock-<region>.json` when they use the same data home. The first lookup after 24 hours triggers a background refresh. Failed downloads keep the last valid prices and retry on use after 15 minutes. Bundled estimates apply while no matching prices are available, including for custom endpoints. In Bedrock model settings, **Refresh Pricing** checks immediately and shows the last successful update.
+
 ## Setup and verification
 
 Use Node.js 22 LTS and npm. From the repository root:

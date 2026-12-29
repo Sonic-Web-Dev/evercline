@@ -19,6 +19,7 @@ import {
 import type { StorageContext } from "@shared/storage/storage-context"
 import chokidar, { FSWatcher } from "chokidar"
 import { initializeDistinctId } from "@/services/logging/distinctId"
+import { BedrockPricing } from "@/services/pricing/bedrock"
 import { Logger } from "@/shared/services/Logger"
 import { AgentConfigLoader } from "../task/tools/subagent/AgentConfigLoader"
 import {
@@ -128,7 +129,14 @@ export class StateManager {
 	// Callback to sync external state changes with the UI client
 	onSyncExternalChange?: () => void | Promise<void>
 
+	readonly bedrockPricing: BedrockPricing
+
+	public static get bedrockPricingCache() {
+		return StateManager.instance?.bedrockPricing
+	}
+
 	private constructor(storage: StorageContext) {
+		this.bedrockPricing = new BedrockPricing(storage.dataDir)
 		this.storage = storage
 	}
 

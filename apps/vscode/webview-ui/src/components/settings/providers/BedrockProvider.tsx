@@ -22,6 +22,7 @@ import ReasoningEffortSelector from "../ReasoningEffortSelector"
 import ThinkingBudgetSlider from "../ThinkingBudgetSlider"
 import { getModeSpecificFields, normalizeApiConfiguration } from "../utils/providerUtils"
 import { useApiConfigurationHandlers } from "../utils/useApiConfigurationHandlers"
+import { BedrockModelInfo } from "./BedrockModelInfo"
 
 export const SUPPORTED_BEDROCK_THINKING_MODELS = [
 	"anthropic.claude-sonnet-5-6",
@@ -67,6 +68,11 @@ export const BedrockProvider = ({ showModelOptions, isPopup, currentMode }: Bedr
 
 	// Region combobox state
 	const currentRegion = apiConfiguration?.awsRegion || ""
+	const globalInference = !!(
+		apiConfiguration?.awsUseCrossRegionInference &&
+		apiConfiguration.awsUseGlobalInference &&
+		selectedModelInfo.supportsGlobalEndpoint
+	)
 	const [searchTerm, setSearchTerm] = useState("")
 	const [isDropdownVisible, setIsDropdownVisible] = useState(false)
 	const [selectedIndex, setSelectedIndex] = useState(-1)
@@ -548,7 +554,20 @@ export const BedrockProvider = ({ showModelOptions, isPopup, currentMode }: Bedr
 						<ThinkingBudgetSlider currentMode={currentMode} />
 					) : null}
 
-					<ModelInfoView isPopup={isPopup} modelInfo={selectedModelInfo} selectedModelId={selectedModelId} />
+					{!modeFields.awsBedrockCustomSelected &&
+					!apiConfiguration?.awsBedrockEndpoint &&
+					selectedModelId.startsWith("anthropic.claude-") ? (
+						<BedrockModelInfo
+							globalInference={globalInference}
+							isPopup={isPopup}
+							key={JSON.stringify([currentRegion, selectedModelId, globalInference])}
+							modelId={selectedModelId}
+							modelInfo={selectedModelInfo}
+							region={currentRegion || "us-east-1"}
+						/>
+					) : (
+						<ModelInfoView isPopup={isPopup} modelInfo={selectedModelInfo} selectedModelId={selectedModelId} />
+					)}
 				</>
 			)}
 		</div>

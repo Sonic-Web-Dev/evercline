@@ -11,6 +11,7 @@ option java_package = "bot.cline.proto";
 
 // Service for model-related operations
 service ModelsService {
+  rpc getBedrockPricing(BedrockPricingRequest) returns (BedrockPricingResponse);
   // Fetches available models from Ollama
   rpc getOllamaModels(StringRequest) returns (StringArray);
   // Fetches available models from LM Studio
@@ -688,4 +689,24 @@ message ModelsApiConfiguration {
   optional string gemini_act_mode_thinking_level = 239;
   optional string act_mode_cline_model_id = 240;
   optional OpenRouterModelInfo act_mode_cline_model_info = 241;
+}
+
+message BedrockPricingRequest {
+  string region = 1;
+  string model_id = 2;
+  bool global_inference = 3;
+  bool force = 4;
+}
+
+message BedrockPricingResponse {
+  optional BedrockRates prices = 1;
+  optional double updated_at = 2;
+  bool failed = 3;
+}
+
+message BedrockRates {
+  double input_price = 1;
+  double output_price = 2;
+  double cache_writes_price = 3;
+  double cache_reads_price = 4;
 }
