@@ -1,6 +1,6 @@
 # EverCline release checklist
 
-Every release of EverCline (extension VSIX and CLI/SDK tarball) follows this checklist. Publication to a marketplace or npm is a separate, deliberate human action outside CI; this repository only builds and verifies.
+Every release of EverCline (extension VSIX and CLI/SDK tarball) follows this checklist. Pushing a version tag makes `release.yml` verify the commit and publish a GitHub release. Publication to a marketplace or npm is a separate, deliberate human action outside CI.
 
 ## 1. Qualify the tree
 
@@ -32,14 +32,20 @@ Every release of EverCline (extension VSIX and CLI/SDK tarball) follows this che
 - [ ] `apps/cli/dist/sonic-web-dev-evercline-<version>.tgz` — record SHA-256.
 - [ ] Update `VALIDATION.md` with the run date, counts, and checksums.
 
-## 5. Publish (manual, outside CI)
+## 5. Publish
+
+GitHub release (primary channel):
+
+- [ ] Merge the version bump to `main`, then tag that commit and push the tag: `git tag vX.Y.Z <commit> && git push origin vX.Y.Z`.
+- [ ] `release.yml` succeeds and attaches the versioned VSIX, `evercline.vsix`, the CLI/SDK tarball, and `SHA256SUMS.txt`.
+- [ ] The README install command installs the new version.
+
+npm and marketplaces (manual, outside CI):
 
 - [ ] Confirm the destination is Sonic-Web-Dev-controlled (never the official `cline` npm package or `saoudrizwan`/Cline marketplace publisher).
 - [ ] npm: remove `"private": true` only in the publish working copy, `npm publish --access public` under the `@sonic-web-dev` scope (requires scope ownership — currently provisional).
 - [ ] Marketplace/OpenVSX: publish under the `sonic-web-dev` publisher only (requires publisher ownership — currently provisional).
-- [ ] Attach artifacts + checksums to a GitHub release on this repository as the primary distribution channel until the identities are registered.
 
 ## 6. After release
 
-- [ ] Tag the release commit (`vX.Y.Z`).
 - [ ] Close issues shipped in the release with links to commits/CI evidence; never close open investigations without evidence.

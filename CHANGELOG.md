@@ -1,5 +1,27 @@
 Changelog
 
+## [1.1.0] — EverCline
+
+### Added
+
+- One-step extension install: each GitHub release now includes a fixed-name `evercline.vsix`, so the latest version can be installed without cloning or building the repository.
+- Amazon Bedrock: Claude 5.x models, OpenAI GPT 5.x/6.x models, and Amazon Ergo-1.0.
+- Per-project profile (`.evercline/project.json`) with model overrides, global skills/rules whitelists, live git branch/repo values, and Bedrock usage attribution.
+- Stop button on running terminal commands that cancels only that command.
+
+### Changed
+
+- EverCline branding throughout the extension. The Cline account and onboarding screens and the `cline` provider are removed; first-run setup goes straight to choosing an API provider.
+- The default Bedrock model is now `anthropic.claude-sonnet-5-6`.
+- Removed end-of-life Bedrock models (Claude Sonnet 4 and the Claude 3.x family). If you had one selected, choose another model.
+
+### Fixed
+
+- Hung terminal commands can be stopped without losing the conversation.
+- Commands with unclosed quotes or other incomplete shell syntax are refused before they can hang the VS Code terminal, and long multi-line commands on macOS run from a script.
+- MCP settings files using the Cline CLI's nested `transport` layout now load.
+- Bedrock requests no longer send `temperature` to newer GPT models or to Claude Opus 4.5 and later, which reject it.
+
 ## [1.0.0] — EverCline
 
 EverCline 1.0.0 establishes this repository as an independently maintained continuation of the Cline v3 harness (extension 3.89.2 and CLI/SDK 2.18.0).
