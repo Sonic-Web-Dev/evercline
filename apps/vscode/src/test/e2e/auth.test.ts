@@ -1,28 +1,27 @@
 import { expect } from "@playwright/test"
-import { e2e } from "./utils/helpers"
+import { E2ETestHelper, e2e } from "./utils/helpers"
 
-// Test for setting up API keys
+// Test for setting up an API provider from the welcome view
 e2e("Views - can set up API keys and navigate to Settings from Chat", async ({ sidebar }) => {
-	// Use the page object to interact with editor outside the sidebar
-	// Verify initial state
-	await expect(sidebar.getByRole("button", { name: "Login to Cline" })).toBeVisible()
-	await expect(sidebar.getByText("Bring my own API key")).toBeVisible()
-
-	// Navigate to API key setup
-	await sidebar.getByText("Bring my own API key").click()
-	await sidebar.getByRole("button", { name: "Continue" }).click()
+	// Verify initial state: the welcome view asks for an API provider and cannot be completed yet
+	const letsGoButton = sidebar.getByRole("button", { name: "Let's go!" })
+	await expect(sidebar.getByText("Welcome to EverCline")).toBeVisible()
+	await expect(letsGoButton).toBeVisible()
+	await expect(letsGoButton).toBeDisabled()
 
 	const providerSelectorInput = sidebar.getByTestId("provider-selector-input")
 
 	// Verify provider selector is visible
 	await expect(providerSelectorInput).toBeVisible()
 
-	// Test Cline provider option
+	// Test the OpenAI Compatible provider option
 	await providerSelectorInput.click({ delay: 100 })
-	// Wait for dropdown to appear and find Cline option
-	await expect(sidebar.getByTestId("provider-option-cline")).toBeVisible()
-	await sidebar.getByTestId("provider-option-cline").click({ delay: 100 })
-	await expect(sidebar.getByRole("button", { name: "Sign Up with Cline" })).toBeVisible()
+	// Wait for dropdown to appear and find the OpenAI Compatible option
+	await expect(sidebar.getByTestId("provider-option-openai")).toBeVisible()
+	await sidebar.getByTestId("provider-option-openai").click({ delay: 100 })
+	await expect(sidebar.getByRole("textbox", { name: "OpenAI Compatible API Key" })).toBeVisible()
+	await expect(sidebar.getByRole("textbox", { name: "Model ID" })).toBeVisible()
+	await expect(letsGoButton).toBeDisabled()
 
 	// Switch to OpenRouter and complete setup
 	await providerSelectorInput.click({ delay: 100 })
@@ -31,21 +30,20 @@ e2e("Views - can set up API keys and navigate to Settings from Chat", async ({ s
 	const apiKeyInput = sidebar.getByRole("textbox", {
 		name: "OpenRouter API Key",
 	})
-	await apiKeyInput.fill("test-api-key")
-	await expect(apiKeyInput).toHaveValue("test-api-key")
-	await apiKeyInput.click({ delay: 100 })
-	await sidebar.getByRole("button", { name: "Continue" }).click()
+	await E2ETestHelper.fillProviderField(sidebar, apiKeyInput, "test-api-key")
+	await expect(letsGoButton).toBeEnabled()
+	await letsGoButton.click({ delay: 100 })
 
-	await expect(sidebar.getByRole("button", { name: "Login to Cline" })).not.toBeVisible()
+	await expect(letsGoButton).not.toBeVisible()
 
 	// Verify start up page is no longer visible
 	await expect(apiKeyInput).not.toBeVisible()
 	await expect(providerSelectorInput).not.toBeVisible()
 
 	// Verify you are now in the chat page after setup was completed.
-	// cline logo container
-	const clineLogo = sidebar.locator(".size-20")
-	await expect(clineLogo).toBeVisible()
+	// logo container
+	const logo = sidebar.locator(".size-20")
+	await expect(logo).toBeVisible()
 	const chatInputBox = sidebar.getByTestId("chat-input")
 	await expect(chatInputBox).toBeVisible()
 })
