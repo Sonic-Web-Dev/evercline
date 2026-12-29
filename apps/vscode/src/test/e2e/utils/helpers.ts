@@ -2,9 +2,9 @@ import type { ChildProcess } from "node:child_process"
 import { mkdtempSync, type PathLike, type RmOptions, readdirSync, rmSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
-import { type ElectronApplication, expect, type Frame, type Page, test } from "@playwright/test"
+import { type ElectronApplication, expect, type Frame, type Locator, type Page, test } from "@playwright/test"
 import { _electron } from "playwright"
-import { ClineApiServerMock } from "../fixtures/server"
+import { ClineApiServerMock, MOCK_CLINE_API_SERVER_URL } from "../fixtures/server"
 import { getVSCodeExecutable, VSCODE_VERSION } from "./runtime.cjs"
 
 interface E2ETestDirectories {
@@ -26,6 +26,13 @@ export class E2ETestHelper {
 	private static readonly TEARDOWN_TIMEOUT_MS = 10_000
 	private static readonly WINDOW_DIAGNOSTIC_TIMEOUT_MS = 1_000
 	private static readonly PROCESS_EXIT_TIMEOUT_MS = 2_000
+	private static readonly FIELD_SAVE_WAIT_MS = 500
+
+	// Provider settings that point the OpenAI Compatible provider at the mock API server.
+	// The mock serves OpenAI-style chat completions under /api/v1 and accepts a mock user's token.
+	public static readonly MOCK_API_BASE_URL = `${MOCK_CLINE_API_SERVER_URL}/api/v1`
+	public static readonly MOCK_API_KEY = "test-personal-token"
+	public static readonly MOCK_MODEL_ID = "e2e-mock-model"
 
 	// Instance properties for caching
 	private cachedFrame: Frame | null = null
@@ -254,11 +261,52 @@ export class E2ETestHelper {
 		}
 	}
 
-	public async signin(webview: Frame): Promise<void> {
-		await webview.getByRole("button", { name: "Login to Cline" }).click({ delay: 100 })
+	/**
+	 * Fills one provider field on the welcome view and waits for it to be saved.
+	 *
+	 * Each field saves the whole API configuration after a short debounce. Filling the next field
+	 * before that save comes back can drop the earlier value, so wait between fields.
+	 */
+	public static async fillProviderField(webview: Frame, field: Locator, value: string): Promise<void> {
+		await field.fill(value)
+		await expect(field).toHaveValue(value)
+		await webview.waitForTimeout(E2ETestHelper.FIELD_SAVE_WAIT_MS)
+	}
 
-		// Verify start up page is no longer visible
-		await expect(webview.getByRole("button", { name: "Login to Cline" })).not.toBeVisible()
+	/**
+	 * Completes the welcome view so that a test starts in the chat view.
+	 *
+	 * There is no account login. The welcome view asks for an API provider, so this selects the
+	 * OpenAI Compatible provider and points it at the mock API server.
+	 */
+	public async signin(webview: Frame): Promise<void> {
+		const letsGoButton = webview.getByRole("button", { name: "Let's go!" })
+		await expect(letsGoButton).toBeVisible()
+
+		await webview.getByTestId("provider-selector-input").click({ delay: 100 })
+		await webview.getByTestId("provider-option-openai").click({ delay: 100 })
+
+		await E2ETestHelper.fillProviderField(
+			webview,
+			webview.locator('vscode-text-field[placeholder="Enter base URL..."]').locator("input"),
+			E2ETestHelper.MOCK_API_BASE_URL,
+		)
+		await E2ETestHelper.fillProviderField(
+			webview,
+			webview.getByRole("textbox", { name: "OpenAI Compatible API Key" }),
+			E2ETestHelper.MOCK_API_KEY,
+		)
+		await E2ETestHelper.fillProviderField(
+			webview,
+			webview.getByRole("textbox", { name: "Model ID" }),
+			E2ETestHelper.MOCK_MODEL_ID,
+		)
+
+		await expect(letsGoButton).toBeEnabled()
+		await letsGoButton.click({ delay: 100 })
+
+		// Verify the welcome view is no longer visible
+		await expect(letsGoButton).not.toBeVisible()
 
 		const closeButton = webview.getByRole("button", { name: "Close" })
 		let shouldCloseModal = false

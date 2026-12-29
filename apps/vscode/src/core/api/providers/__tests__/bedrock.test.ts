@@ -220,6 +220,15 @@ describe("AwsBedrockHandler", () => {
 			bedrockModels["anthropic.claude-fable-5:1m"].supportsGlobalEndpoint.should.equal(true)
 		})
 
+		it("should register Amazon Ergo-1.0 with global-endpoint support, prompt caching, and no image support", () => {
+			const ergo = bedrockModels["amazon.ergo-1.0"]
+			ergo.supportsGlobalEndpoint.should.equal(true)
+			ergo.supportsPromptCache.should.equal(true)
+			ergo.supportsImages.should.equal(false)
+			ergo.contextWindow.should.equal(1_000_000)
+			ergo.maxTokens.should.equal(131_072)
+		})
+
 		it("should include Vertex Opus 4.7 variants in the derived global model list", () => {
 			vertexModels["claude-opus-4-7"].supportsGlobalEndpoint.should.equal(true)
 			vertexModels["claude-opus-4-7:1m"].supportsGlobalEndpoint.should.equal(true)
@@ -1145,6 +1154,48 @@ describe("AwsBedrockHandler", () => {
 
 			const modelId = await customCrossRegionHandler.getModelId()
 			modelId.should.equal("arn:aws:bedrock:us-west-2:123456789012:custom-model/my-model")
+		})
+
+		it("should always apply the us. CRIS prefix for Amazon Ergo in US regions, even without cross-region inference enabled", async () => {
+			const ergoOptions: AwsBedrockHandlerOptions = {
+				...mockOptions,
+				apiModelId: "amazon.ergo-1.0",
+				awsRegion: "us-west-2",
+				awsUseCrossRegionInference: false,
+				awsUseGlobalInference: false,
+			}
+			const ergoHandler = new AwsBedrockHandler(ergoOptions)
+
+			const modelId = await ergoHandler.getModelId()
+			modelId.should.equal("us.amazon.ergo-1.0")
+		})
+
+		it("should apply the global. CRIS prefix for Amazon Ergo when global inference is enabled", async () => {
+			const ergoOptions: AwsBedrockHandlerOptions = {
+				...mockOptions,
+				apiModelId: "amazon.ergo-1.0",
+				awsRegion: "us-east-1",
+				awsUseCrossRegionInference: true,
+				awsUseGlobalInference: true,
+			}
+			const ergoHandler = new AwsBedrockHandler(ergoOptions)
+
+			const modelId = await ergoHandler.getModelId()
+			modelId.should.equal("global.amazon.ergo-1.0")
+		})
+
+		it("should apply the global. CRIS prefix for Amazon Ergo in non-US regions", async () => {
+			const ergoOptions: AwsBedrockHandlerOptions = {
+				...mockOptions,
+				apiModelId: "amazon.ergo-1.0",
+				awsRegion: "eu-central-1",
+				awsUseCrossRegionInference: false,
+				awsUseGlobalInference: false,
+			}
+			const ergoHandler = new AwsBedrockHandler(ergoOptions)
+
+			const modelId = await ergoHandler.getModelId()
+			modelId.should.equal("global.amazon.ergo-1.0")
 		})
 
 		it("should handle UltraThink model ARN correctly", async () => {
