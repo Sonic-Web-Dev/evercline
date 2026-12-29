@@ -12,7 +12,7 @@ From the repository root, using Node.js 22 or later:
 npm run setup
 npm run build:cli
 npm --prefix apps/cli run package
-npm install -g ./apps/cli/dist/sonic-web-dev-evercline-1.0.0.tgz
+npm install -g ./apps/cli/dist/sonic-web-dev-evercline-1.1.0.tgz
 evercline --version
 ```
 
@@ -21,7 +21,7 @@ The package is marked private to prevent accidental publishing; `npm pack` and i
 For a programmatic consumer, install the same tarball as a local dependency:
 
 ```sh
-npm install /absolute/path/to/sonic-web-dev-evercline-1.0.0.tgz
+npm install /absolute/path/to/sonic-web-dev-evercline-1.1.0.tgz
 ```
 
 The public imports are:

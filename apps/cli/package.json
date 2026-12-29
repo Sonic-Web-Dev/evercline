@@ -1,6 +1,6 @@
 {
 	"name": "@sonic-web-dev/evercline",
-	"version": "1.0.0",
+	"version": "1.1.0",
 	"description": "EverCline CLI and SDK - independently maintained continuation of the Cline v3 agent harness",
 	"main": "dist/lib.mjs",
 	"types": "dist/lib.d.ts",
