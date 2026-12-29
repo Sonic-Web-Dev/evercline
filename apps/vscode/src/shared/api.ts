@@ -1132,6 +1132,25 @@ export const bedrockModels = {
 		// cacheWritesPrice: 0.14, // not written
 		cacheReadsPrice: 0.00875,
 	},
+	// Amazon Ergo-1.0 — open-weight agentic coding model (launched Dec 2026).
+	// In-Region invocation is NOT supported on bedrock-runtime: requests must
+	// use the `us.` (US Geo) or `global.` cross-Region inference profile, which
+	// the handler applies automatically. Reasoning is always on at a fixed
+	// effort (effort values are ignored; "none" returns a 400), so no thinking
+	// budget/effort UI control applies. Pricing below is the US CRIS
+	// Standard-tier rate (Global CRIS: $1.00 in / $3.00 out, cache read $0.03,
+	// cache write $1.25).
+	"amazon.ergo-1.0": {
+		maxTokens: 131_072,
+		contextWindow: 1_000_000,
+		supportsImages: false,
+		supportsPromptCache: true,
+		supportsGlobalEndpoint: true,
+		inputPrice: 1.1,
+		outputPrice: 3.3,
+		cacheReadsPrice: 0.033,
+		cacheWritesPrice: 1.375,
+	},
 	"deepseek.r1-v1:0": {
 		maxTokens: 8_000,
 		contextWindow: 64_000,

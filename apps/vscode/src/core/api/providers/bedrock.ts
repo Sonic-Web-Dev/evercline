@@ -213,6 +213,15 @@ export class AwsBedrockHandler implements ApiHandler {
 		const baseModelId =
 			(this.options.awsBedrockCustomSelected ? this.options.awsBedrockCustomModelBaseId : modelId) || modelId
 
+		// Check if this is an Amazon Ergo model. Ergo supports the streaming
+		// Converse API and, like the GPT frontier models, the inference config is
+		// kept minimal (reasoning is always on at a fixed effort), so it reuses
+		// the shared streaming Converse path.
+		if (baseModelId.includes("amazon.ergo")) {
+			yield* this.createOpenAIStreamingMessage(systemPrompt, messages, modelId, model, abortSignal, tools)
+			return
+		}
+
 		// Check if this is an Amazon Nova model
 		if (baseModelId.includes("amazon.nova")) {
 			yield* this.createNovaMessage(systemPrompt, messages, modelId, model, abortSignal, tools)
@@ -394,6 +403,16 @@ export class AwsBedrockHandler implements ApiHandler {
 	 * For custom models, returns the raw model ID without any encoding.
 	 */
 	async getModelId(): Promise<string> {
+		// Amazon Ergo has no in-Region inference on bedrock-runtime: it is only
+		// reachable via the `us.` (US Geo) or `global.` cross-Region inference
+		// profile, so always apply a profile prefix regardless of the
+		// cross-region inference settings.
+		if (!this.options.awsBedrockCustomSelected && this.getModel().id.startsWith("amazon.ergo")) {
+			if (this.options.awsUseGlobalInference || !this.getRegion().startsWith("us-")) {
+				return `global.${this.getModel().id}`
+			}
+			return `us.${this.getModel().id}`
+		}
 		if (!this.options.awsBedrockCustomSelected && this.options.awsUseCrossRegionInference) {
 			if (this.getModel().info.supportsGlobalEndpoint && this.options.awsUseGlobalInference) {
 				return `global.${this.getModel().id}`
