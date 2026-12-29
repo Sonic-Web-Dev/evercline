@@ -20,16 +20,21 @@ function validateDocument(value: unknown): asserts value is McpSettingsDocument 
 	}
 	// URL placeholders are validated after expansion at connection time. Do not
 	// read credentials from the environment, or reject a URL/port placeholder here.
-	for (const server of Object.values(validationCopy.mcpServers ?? {})) {
+	const maskUrlPlaceholder = (holder: unknown) => {
 		if (
-			server &&
-			typeof server === "object" &&
-			"url" in server &&
-			typeof server.url === "string" &&
-			/\$\{env:[^}]+\}/.test(server.url)
+			holder &&
+			typeof holder === "object" &&
+			"url" in holder &&
+			typeof (holder as { url: unknown }).url === "string" &&
+			/\$\{env:[^}]+\}/.test((holder as { url: string }).url)
 		) {
-			server.url = "https://placeholder.invalid"
+			;(holder as { url: string }).url = "https://placeholder.invalid"
 		}
+	}
+	for (const server of Object.values(validationCopy.mcpServers ?? {})) {
+		maskUrlPlaceholder(server)
+		// Newer Cline CLI layout nests connection details under `transport`.
+		if (server && typeof server === "object" && "transport" in server) maskUrlPlaceholder(server.transport)
 	}
 	if (!McpSettingsSchema.safeParse(validationCopy).success) {
 		throw new Error("Invalid MCP settings schema. Fix the settings file before updating it.")

@@ -90,7 +90,30 @@ const createServerTypeSchema = () => {
 	])
 }
 
-export const ServerConfigSchema = createServerTypeSchema()
+/**
+ * Newer Cline CLI releases persist the connection details under a nested
+ * `transport` object:
+ *
+ *   { "transport": { "type": "stdio", "command": "uvx", "args": [...] }, "disabled": false }
+ *
+ * The extension schema has always used a flat layout. Hoist the nested keys so
+ * both layouts validate (and connect) identically. Top-level keys win when both
+ * are present. The raw settings document is not rewritten by this transform.
+ */
+export const TRANSPORT_KEYS = ["type", "transportType", "command", "args", "cwd", "env", "url", "headers"] as const
+
+export function flattenTransportConfig(value: unknown): unknown {
+	if (!value || typeof value !== "object" || Array.isArray(value)) return value
+	const { transport, ...rest } = value as Record<string, unknown>
+	if (!transport || typeof transport !== "object" || Array.isArray(transport)) return value
+	const hoisted: Record<string, unknown> = {}
+	for (const key of TRANSPORT_KEYS) {
+		if (key in transport) hoisted[key] = (transport as Record<string, unknown>)[key]
+	}
+	return { ...hoisted, ...rest }
+}
+
+export const ServerConfigSchema = z.preprocess(flattenTransportConfig, createServerTypeSchema())
 
 export const McpSettingsSchema = z.object({
 	mcpServers: z.record(ServerConfigSchema),
