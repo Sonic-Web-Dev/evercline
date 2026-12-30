@@ -9,6 +9,7 @@ import { fileExistsAtPath, isDirectory } from "@utils/fs"
 import fs from "fs/promises"
 import os from "os"
 import * as path from "path"
+import lockfile from "proper-lockfile"
 import { HostProvider } from "@/hosts/host-provider"
 import { ExtensionRegistryInfo } from "@/registry"
 import { updateMcpSettingsFile } from "@/services/mcp/McpSettingsStore"
@@ -16,8 +17,8 @@ import { telemetryService } from "@/services/telemetry"
 import { McpMarketplaceCatalog } from "@/shared/mcp"
 import { ClineStorageMessage } from "@/shared/messages/content"
 import { Logger } from "@/shared/services/Logger"
-import { resolveEverClineDir } from "@/shared/storage/evercline-paths"
 import { syncWorker } from "@/shared/services/worker/sync"
+import { resolveEverClineDir } from "@/shared/storage/evercline-paths"
 import { reconstructTaskHistory } from "../commands/reconstructTaskHistory"
 import { StateManager } from "./StateManager"
 
@@ -422,12 +423,88 @@ export async function readTaskHistoryFromState(): Promise<HistoryItem[]> {
 	}
 }
 
+async function parseTaskHistoryFile(filePath: string): Promise<HistoryItem[] | undefined> {
+	if (!(await fileExistsAtPath(filePath))) {
+		return []
+	}
+	const contents = await fs.readFile(filePath, "utf8")
+	try {
+		const parsed = JSON.parse(contents)
+		return Array.isArray(parsed) ? parsed : undefined
+	} catch {
+		return undefined
+	}
+}
+
+/**
+ * Reads the task history without the recovery of readTaskHistoryFromState(), which asks the user
+ * and so can take any amount of time.
+ *
+ * @returns undefined when the file cannot be parsed
+ */
+export async function peekTaskHistoryState(): Promise<HistoryItem[] | undefined> {
+	return parseTaskHistoryFile(await getTaskHistoryStateFilePath())
+}
+
+/** Attempts at a task history write whose lock is lost part way, e.g. because the machine slept. */
+const TASK_HISTORY_WRITE_ATTEMPTS = 3
+
+/**
+ * Writes the task history file while holding a lock that every window and the CLI take.
+ *
+ * @param getContents Reads the file if needed and returns its new contents. Runs again if the lock is lost.
+ */
+async function writeTaskHistoryLocked(getContents: (filePath: string) => Promise<string>): Promise<void> {
+	const filePath = await getTaskHistoryStateFilePath()
+	for (let attempt = 1; attempt <= TASK_HISTORY_WRITE_ATTEMPTS; attempt++) {
+		let compromised = false
+		const release = await lockfile.lock(filePath, {
+			// The file may not exist yet
+			realpath: false,
+			stale: 10_000,
+			update: 2_000,
+			// Longer than `stale`, so the lock of a crashed window is taken over instead of failing
+			retries: { retries: 300, factor: 1, minTimeout: 50, maxTimeout: 50 },
+			onCompromised: () => {
+				compromised = true
+			},
+		})
+		try {
+			const contents = await getContents(filePath)
+			if (!compromised) {
+				await atomicWriteFile(filePath, contents)
+				return
+			}
+		} finally {
+			if (!compromised) {
+				await release().catch((error) => Logger.warn("[Disk] Failed to release the task history lock:", error))
+			}
+		}
+	}
+	throw new Error("The task history lock was lost repeatedly while writing")
+}
+
+/** Replaces the whole task history. To save changes made by one window, use updateTaskHistoryState(). */
 export async function writeTaskHistoryToState(items: HistoryItem[]): Promise<void> {
 	try {
-		const filePath = await getTaskHistoryStateFilePath()
-		await atomicWriteFile(filePath, JSON.stringify(items))
+		await writeTaskHistoryLocked(async () => JSON.stringify(items))
 	} catch (error) {
 		Logger.error("[Disk] Failed to write task history:", error)
+		throw error
+	}
+}
+
+/**
+ * Changes the task history based on what is in the file now, with other windows locked out.
+ *
+ * @param update Synchronously returns the new history. It receives undefined when the file cannot
+ * be parsed, and can run more than once, so only its last call counts.
+ */
+export async function updateTaskHistoryState(update: (onDisk: HistoryItem[] | undefined) => HistoryItem[]): Promise<void> {
+	try {
+		await writeTaskHistoryLocked(async (filePath) => JSON.stringify(update(await parseTaskHistoryFile(filePath))))
+	} catch (error) {
+		Logger.error("[Disk] Failed to update task history:", error)
 		throw error
 	}
 }

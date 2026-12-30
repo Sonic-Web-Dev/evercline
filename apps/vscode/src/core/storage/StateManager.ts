@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util"
 import type { ApiConfiguration, ModelInfo } from "@shared/api"
+import type { HistoryItem } from "@shared/HistoryItem"
 import {
 	ApiHandlerSettingsKeys,
 	type GlobalState,
@@ -24,14 +25,21 @@ import { Logger } from "@/shared/services/Logger"
 import { AgentConfigLoader } from "../task/tools/subagent/AgentConfigLoader"
 import {
 	getTaskHistoryStateFilePath,
-	readTaskHistoryFromState,
+	peekTaskHistoryState,
 	readTaskSettingsFromStorage,
-	writeTaskHistoryToState,
+	updateTaskHistoryState,
 	writeTaskSettingsToStorage,
 } from "./disk"
 import { STATE_MANAGER_NOT_INITIALIZED } from "./error-messages"
 import { getGitHeadPath, getProjectProfilePath, loadProjectProfile, type ProjectProfile } from "./project-profile"
 import { filterAllowedRemoteConfigFields } from "./remote-config/utils"
+import {
+	applyTaskHistoryChanges,
+	diffTaskHistory,
+	hasTaskHistoryChanges,
+	snapshotTaskHistory,
+	type TaskHistorySnapshot,
+} from "./taskHistoryChanges"
 import { readGlobalStateFromStorage, readSecretsFromStorage, readWorkspaceStateFromStorage } from "./utils/state-helpers"
 export interface PersistenceErrorEvent {
 	error: Error
@@ -184,6 +192,10 @@ export class StateManager {
 	private persistenceTimeout: NodeJS.Timeout | null = null
 	private readonly PERSISTENCE_DELAY_MS = 500
 	private taskHistoryWatcher: FSWatcher | null = null
+	/** The task history when it last matched the file. What differs from it is this window's to save. */
+	private syncedTaskHistory: TaskHistorySnapshot = new Map()
+	/** Runs task history reads and writes one at a time. Never rejects. */
+	private taskHistoryQueue: Promise<void> = Promise.resolve()
 	private projectProfileWatcher: FSWatcher | null = null
 	/** Watches the workspace's .git/HEAD so ${git.branch} profile tokens re-resolve on branch switch. */
 	private gitHeadWatcher: FSWatcher | null = null
@@ -1083,15 +1095,7 @@ export class StateManager {
 
 			const syncTaskHistoryFromDisk = async () => {
 				try {
-					if (!this.isInitialized) {
-						return
-					}
-					const onDisk = await readTaskHistoryFromState()
-					const cached = this.globalStateCache["taskHistory"]
-					if (JSON.stringify(onDisk) !== JSON.stringify(cached)) {
-						this.globalStateCache["taskHistory"] = onDisk
-						await this.notifyExternalChange()
-					}
+					await this.loadTaskHistoryChanges()
 				} catch (err) {
 					Logger.error("[StateManager] Failed to reload task history on change:", err)
 				}
@@ -1100,13 +1104,78 @@ export class StateManager {
 			this.taskHistoryWatcher
 				.on("add", () => syncTaskHistoryFromDisk())
 				.on("change", () => syncTaskHistoryFromDisk())
-				.on("unlink", async () => {
-					this.globalStateCache["taskHistory"] = []
-					await this.notifyExternalChange()
-				})
+				.on("unlink", () => syncTaskHistoryFromDisk())
 				.on("error", (error) => Logger.error("[StateManager] TaskHistory watcher error:", error))
 		} catch (err) {
 			Logger.error("[StateManager] Failed to set up taskHistory watcher:", err)
+		}
+	}
+
+	private enqueueTaskHistoryWork<T>(work: () => Promise<T>): Promise<T> {
+		const result = this.taskHistoryQueue.then(work)
+		this.taskHistoryQueue = result.then(
+			() => undefined,
+			() => undefined,
+		)
+		return result
+	}
+
+	/**
+	 * Take over what other windows changed in the task history file, keeping changes made here that
+	 * are not saved yet.
+	 */
+	private async loadTaskHistoryChanges(): Promise<void> {
+		const changed = await this.enqueueTaskHistoryWork(async () => {
+			if (!this.isInitialized) {
+				return false
+			}
+			const onDisk = await peekTaskHistoryState()
+			if (!onDisk) {
+				// Keep what is in memory. The next save replaces the unreadable file with it.
+				Logger.warn("[StateManager] The task history file cannot be parsed, keeping the history in memory")
+				return false
+			}
+			const cached = this.globalStateCache["taskHistory"] ?? []
+			const merged = applyTaskHistoryChanges(onDisk, diffTaskHistory(this.syncedTaskHistory, cached))
+			this.syncedTaskHistory = snapshotTaskHistory(onDisk)
+			if (JSON.stringify(merged) === JSON.stringify(cached)) {
+				return false
+			}
+			this.globalStateCache["taskHistory"] = merged
+			return true
+		})
+		// Outside the queue, so a listener can save task history itself
+		if (changed) {
+			await this.notifyExternalChange()
+		}
+	}
+
+	/**
+	 * Save the task history changes made here, on top of whatever the file contains now.
+	 */
+	private async persistTaskHistory(): Promise<void> {
+		const changed = await this.enqueueTaskHistoryWork(async () => {
+			let cachedAtWrite: TaskHistorySnapshot = new Map()
+			let written: HistoryItem[] = []
+			let writtenSnapshot: TaskHistorySnapshot = new Map()
+			await updateTaskHistoryState((onDisk) => {
+				const cached = this.globalStateCache["taskHistory"] ?? []
+				cachedAtWrite = snapshotTaskHistory(cached)
+				// An unreadable file has nothing to merge with, so it is replaced by what is in memory
+				written = onDisk ? applyTaskHistoryChanges(onDisk, diffTaskHistory(this.syncedTaskHistory, cached)) : [...cached]
+				writtenSnapshot = snapshotTaskHistory(written)
+				return written
+			})
+			this.syncedTaskHistory = writtenSnapshot
+			// The history can have changed again during the write
+			const cached = this.globalStateCache["taskHistory"] ?? []
+			const merged = applyTaskHistoryChanges(written, diffTaskHistory(cachedAtWrite, cached))
+			const tookOverChanges = JSON.stringify(merged) !== JSON.stringify(cached)
+			this.globalStateCache["taskHistory"] = merged
+			return tookOverChanges
+		})
+		if (changed) {
+			await this.notifyExternalChange()
 		}
 	}
 
@@ -1380,7 +1449,10 @@ export class StateManager {
 			await this.agentConfigLoader.dispose()
 			this.agentConfigLoader = undefined
 		}
+		// A write that has started finishes against the cache it belongs to
+		await this.taskHistoryQueue
 
+		this.syncedTaskHistory = new Map()
 		this.pendingGlobalState.clear()
 		this.pendingSecrets.clear()
 		this.pendingWorkspaceState.clear()
@@ -1427,6 +1499,15 @@ export class StateManager {
 		this.pendingSecrets.clear()
 		this.pendingWorkspaceState.clear()
 		this.pendingTaskState.clear()
+
+		// A history change made during the write was marked as pending before the marks were cleared
+		if (
+			this.isInitialized &&
+			hasTaskHistoryChanges(diffTaskHistory(this.syncedTaskHistory, this.globalStateCache["taskHistory"] ?? []))
+		) {
+			this.pendingGlobalState.add("taskHistory")
+			this.scheduleDebouncedPersistence()
+		}
 	}
 
 	/**
@@ -1454,18 +1535,25 @@ export class StateManager {
 		}
 
 		// Schedule a new timeout to persist pending changes
-		this.persistenceTimeout = setTimeout(async () => {
+		const timeout = setTimeout(async () => {
+			// A newer timer can be scheduled while this one is saving; it has to stay cancellable
+			const clearOwnTimeout = () => {
+				if (this.persistenceTimeout === timeout) {
+					this.persistenceTimeout = null
+				}
+			}
 			try {
 				await this.persistPendingState()
-				this.persistenceTimeout = null
+				clearOwnTimeout()
 			} catch (error) {
 				Logger.error("[StateManager] Failed to persist pending changes:", error)
-				this.persistenceTimeout = null
+				clearOwnTimeout()
 
 				// Notify persistence error listeners for error recovery
 				this.notifyPersistenceError({ error: error })
 			}
 		}, this.PERSISTENCE_DELAY_MS)
+		this.persistenceTimeout = timeout
 	}
 
 	/**
@@ -1479,7 +1567,7 @@ export class StateManager {
 		for (const key of keys) {
 			if (key === "taskHistory") {
 				// Route task history persistence to its own file
-				await writeTaskHistoryToState(this.globalStateCache[key])
+				await this.persistTaskHistory()
 			} else {
 				regularEntries[key] = this.globalStateCache[key]
 			}
@@ -1547,6 +1635,7 @@ export class StateManager {
 	 */
 	private populateCache(globalState: GlobalState, secrets: Secrets, workspaceState: LocalState): void {
 		Object.assign(this.globalStateCache, globalState)
+		this.syncedTaskHistory = snapshotTaskHistory(globalState.taskHistory ?? [])
 		Object.assign(this.secretsCache, secrets)
 		Object.assign(this.workspaceStateCache, workspaceState)
 	}

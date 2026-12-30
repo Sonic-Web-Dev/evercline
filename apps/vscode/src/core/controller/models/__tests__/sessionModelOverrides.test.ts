@@ -29,7 +29,7 @@ function installStateManager(): StateManager {
 		} as unknown as StorageContext,
 	]) as StateManager
 	Object.assign(manager, { isInitialized: true, globalStateCache: { taskHistory: [] } })
-	sinon.stub(disk, "writeTaskHistoryToState").resolves()
+	sinon.stub(disk, "updateTaskHistoryState").callsFake(async (update) => void update([]))
 	sinon.stub(disk, "writeTaskSettingsToStorage").resolves()
 	sinon.stub(disk, "readTaskSettingsFromStorage").resolves({} as any)
 	sinon.stub(StateManager, "get").returns(manager)
