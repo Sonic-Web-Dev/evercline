@@ -10,7 +10,7 @@ The EverCline CLI, maintained in [Sonic-Web-Dev/evercline](https://github.com/So
 - **Configurable**: Use custom configuration directories and working directories
 - **Image Support**: Attach images to your prompts using file paths or inline references
 
-> This repository packages `@sonic-web-dev/evercline@1.0.0`. Upstream npm/Homebrew instructions install official Cline's replacement harness instead; use the local tarball described in [README.md](./README.md).
+> This repository packages `@sonic-web-dev/evercline@1.1.0`. Upstream npm/Homebrew instructions install official Cline's replacement harness instead; use the local tarball described in [README.md](./README.md).
 
 ## Prerequisites
 
@@ -246,7 +246,7 @@ npm --prefix apps/cli run package
 npm run verify:package
 ```
 
-Use the resulting `apps/cli/dist/sonic-web-dev-evercline-1.0.0.tgz` for installation or release assets. Upstream npm and Homebrew releases do not preserve EverCline's harness.
+Use the resulting `apps/cli/dist/sonic-web-dev-evercline-1.1.0.tgz` for installation or release assets. Upstream npm and Homebrew releases do not preserve EverCline's harness.
 
 ## Architecture
 

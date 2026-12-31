@@ -172,6 +172,23 @@ describe("MCP settings transactions", () => {
 		assert.equal(document.mcpServers.port.url, "http://localhost:${env:MCP_PORT}/mcp")
 	})
 
+	it("accepts and preserves the nested transport layout written by the Cline CLI", async () => {
+		const nested = JSON.stringify({
+			mcpServers: {
+				cli: { transport: { type: "stdio", command: "uvx", args: ["pkg"] }, disabled: false, autoApprove: [] },
+				remote: { transport: { type: "streamableHttp", url: "${env:MCP_URL}/mcp" } },
+			},
+		})
+		await fs.writeFile(file, nested)
+		await updateMcpSettingsFile(file, (document) => {
+			document.mcpServers.cli.disabled = true
+		})
+		const document = JSON.parse(await fs.readFile(file, "utf8"))
+		assert.equal(document.mcpServers.cli.disabled, true)
+		assert.deepEqual(document.mcpServers.cli.transport, { type: "stdio", command: "uvx", args: ["pkg"] })
+		assert.equal(document.mcpServers.remote.transport.url, "${env:MCP_URL}/mcp")
+	})
+
 	it("merges simultaneous add, delete, approval and timeout operations", async () => {
 		await updateMcpSettingsFile(file, (document) => {
 			document.mcpServers.remove = { command: "remove" }

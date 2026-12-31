@@ -2,9 +2,26 @@
 
 EverCline is an independently maintained, open-source AI coding agent for VS Code and the terminal. It preserves the original Cline v3 task/controller harness — the extension core from Cline 3.89.2 and the CLI/SDK host interfaces from Cline CLI 2.18.0 — and continues development under its own identity, free of any mandatory external services.
 
+## Install the VS Code extension
+
+You don't need to clone or build this repository.
+
+**macOS/Linux** (needs the `code` command; in VS Code, run **Shell Command: Install 'code' command in PATH** if it's missing):
+
+```sh
+curl -fL -o /tmp/evercline.vsix https://github.com/Sonic-Web-Dev/evercline/releases/latest/download/evercline.vsix \
+  && code --install-extension /tmp/evercline.vsix --force
+```
+
+**Any platform:** download [evercline.vsix](https://github.com/Sonic-Web-Dev/evercline/releases/latest/download/evercline.vsix), then in VS Code run **Extensions: Install from VSIX...** from the Command Palette and choose the file.
+
+Then run **Developer: Reload Window**. EverCline doesn't update itself when installed this way; repeat these steps to update. Checksums and older versions are on the [releases page](https://github.com/Sonic-Web-Dev/evercline/releases).
+
+## Products
+
 | Product | Source | Heritage base | Output |
 | --- | --- | --- | --- |
-| VS Code extension (`sonic-web-dev.evercline`) | `apps/vscode` | Cline extension 3.89.2 | `artifacts/evercline-1.0.0.vsix` |
+| VS Code extension (`sonic-web-dev.evercline`) | `apps/vscode` | Cline extension 3.89.2 | `artifacts/evercline-1.1.0.vsix` |
 | CLI (`evercline`) | `apps/cli` | Cline CLI 2.18.0 | `apps/cli/dist/cli.mjs` |
 | SDK (`@sonic-web-dev/evercline`) | `apps/cli/src/exports.ts` | Bundled with CLI | `apps/cli/dist/lib.mjs` and checked declarations |
 
@@ -44,11 +61,11 @@ npm run test:cli
 
 The GitHub Actions workflow `.github/workflows/legacy-integration.yml` runs the combined verification (plus Windows and Intel-macOS installed CLI/SDK smoke jobs) on `main` and `integration/legacy-harness` and keeps build artifacts. It does not publish to npm or a marketplace.
 
-## Installing the extension
+## Installing a local extension build
 
-Sideload the VSIX in VS Code using **Extensions → Install from VSIX** with `artifacts/evercline-1.0.0.vsix`. EverCline uses the separate identity `sonic-web-dev.evercline` and display name **EverCline**, so official Cline marketplace updates can never replace it, and both can be installed side by side.
+To install the released extension, see [Install the VS Code extension](#install-the-vs-code-extension). To install your own build, use **Extensions → Install from VSIX** with `artifacts/evercline-1.1.0.vsix`. EverCline uses the separate identity `sonic-web-dev.evercline` and display name **EverCline**, so official Cline marketplace updates can never replace it, and both can be installed side by side.
 
-The marketplace publisher (`sonic-web-dev`) and npm scope (`@sonic-web-dev`) identities are provisional until publication; EverCline currently distributes via this repository's build outputs and CI artifacts only.
+The marketplace publisher (`sonic-web-dev`) and npm scope (`@sonic-web-dev`) identities are provisional until publication; EverCline is currently distributed through this repository's GitHub releases only.
 
 ## Installing the CLI and SDK
 
@@ -56,7 +73,7 @@ The marketplace publisher (`sonic-web-dev`) and npm scope (`@sonic-web-dev`) ide
 npm run setup
 npm run build:cli
 npm --prefix apps/cli run package
-npm install -g ./apps/cli/dist/sonic-web-dev-evercline-1.0.0.tgz
+npm install -g ./apps/cli/dist/sonic-web-dev-evercline-1.1.0.tgz
 evercline --version
 ```
 
