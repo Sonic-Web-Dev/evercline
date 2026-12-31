@@ -324,9 +324,17 @@ export class StateManager {
 	 * and announces them once the current call stack has finished, so writes made in a row are
 	 * announced together.
 	 */
-	private trackSharedSettingsChange(updates: Partial<GlobalStateAndSettings>): () => void {
+	private trackSharedSettingsChange(updates: Partial<GlobalStateAndSettings>, alsoWritesRemoteConfig = false): () => void {
+		// A remote selection outranks global state, so a write to it can change what sessions
+		// resolve even when the global value stays the same.
+		const remoteConfig = this.remoteConfigCache as Record<string, unknown>
 		const changedKeys = Object.keys(updates).filter(
-			(key): key is SettingsKey => isSettingsKey(key) && !isDeepStrictEqual(this.globalStateCache[key], updates[key]),
+			(key): key is SettingsKey =>
+				isSettingsKey(key) &&
+				(!isDeepStrictEqual(this.globalStateCache[key], updates[key]) ||
+					(alsoWritesRemoteConfig &&
+						remoteConfig[key] !== undefined &&
+						!isDeepStrictEqual(remoteConfig[key], updates[key]))),
 		)
 		if (changedKeys.length === 0) {
 			return () => undefined
@@ -1341,8 +1349,12 @@ export class StateManager {
 
 		// Batch update settings (stored in global state)
 		if (Object.keys(settingsUpdates).length > 0) {
+			// Read what every session resolves before either cache changes. The remote write
+			// comes first, so tracking only the global write would see the new value both times.
+			const announceChange = this.trackSharedSettingsChange(settingsUpdates, true)
 			this.setRemoteConfigState(settingsUpdates)
 			this.setGlobalStateBatch(settingsUpdates)
+			announceChange()
 		}
 
 		// Batch update secrets

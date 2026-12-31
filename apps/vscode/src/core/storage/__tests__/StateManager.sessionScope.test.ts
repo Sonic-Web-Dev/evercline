@@ -475,6 +475,28 @@ describe("StateManager session scopes", () => {
 		assert.equal(manager.forSession("tab-1").getGlobalSettingsKey("actModeApiModelId"), "pinned-model")
 	})
 
+	it("announces a provider change that also replaces the remote selection", async () => {
+		const { manager } = createInitializedManager()
+		// The check of which providers remote config allows reads the shared instance
+		sinon.stub(StateManager, "get").returns(manager)
+		manager.setGlobalState("planModeApiProvider", "anthropic")
+		manager.setRemoteConfigField("planModeApiProvider", "anthropic")
+		manager.forSession("tab-follows", { isolated: true })
+		await afterAnnouncements()
+		const events: SharedSettingsChangeEvent[] = []
+		manager.registerCallbacks({ onSharedSettingsChange: (event) => void events.push(event) })
+
+		// The remote selection is replaced before global state is written
+		manager.setApiConfiguration({ planModeApiProvider: "openrouter" })
+		await afterAnnouncements()
+
+		assert.equal(manager.forSession("tab-follows").getGlobalSettingsKey("planModeApiProvider"), "openrouter")
+		assert.equal(events.length, 1)
+		assert.equal(events[0].keys.has("planModeApiProvider"), true)
+		assert.equal(events[0].affects(undefined), true)
+		assert.equal(events[0].affects("tab-follows"), true)
+	})
+
 	it("stops announcing to a listener that unsubscribed, and keeps announcing when a listener fails", async () => {
 		const { manager } = createInitializedManager()
 		const removed = sinon.spy()
