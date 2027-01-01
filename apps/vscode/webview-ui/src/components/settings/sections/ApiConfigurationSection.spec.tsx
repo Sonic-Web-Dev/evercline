@@ -52,7 +52,7 @@ describe("ApiConfigurationSection", () => {
 	})
 
 	it("shows no tab notice in a session that is not an editor tab", () => {
-		setState({ isTabSession: false, sessionModelOverrideKeys: [] })
+		setState({ isTabSession: false })
 
 		render(<ApiConfigurationSection />)
 
@@ -61,21 +61,14 @@ describe("ApiConfigurationSection", () => {
 		expect(screen.queryByTestId("reset-tab-model-button")).toBeNull()
 	})
 
-	it("tells a tab that follows the default model so, without offering a reset", () => {
-		setState({ isTabSession: true, sessionModelOverrideKeys: [] })
+	it("tells a tab that it has its own model settings and asks the extension for the sidebar's model on request", async () => {
+		setState({ isTabSession: true })
 
 		render(<ApiConfigurationSection />)
 
-		expect(screen.getByTestId("tab-model-notice").textContent).toContain("This tab follows the default model")
-		expect(screen.queryByTestId("reset-tab-model-button")).toBeNull()
-	})
-
-	it("offers a reset in a tab with its own model settings and asks the extension to drop them", async () => {
-		setState({ isTabSession: true, sessionModelOverrideKeys: ["actModeApiProvider"] })
-
-		render(<ApiConfigurationSection />)
-
-		expect(screen.getByTestId("tab-model-notice").textContent).toContain("This tab uses its own model settings")
+		expect(screen.getByTestId("tab-model-notice").textContent).toContain("This tab has its own model settings")
+		expect(screen.getByTestId("reset-tab-model-button").textContent).toContain("Use the sidebar's model")
+		expect(mocks.resetSessionModelOverrides).not.toHaveBeenCalled()
 		fireEvent.click(screen.getByTestId("reset-tab-model-button"))
 
 		await waitFor(() => expect(mocks.resetSessionModelOverrides).toHaveBeenCalledTimes(1))

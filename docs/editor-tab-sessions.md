@@ -42,14 +42,14 @@ A tab keeps running while it is hidden behind other editors.
 
 - **Task and conversation.** Each tab runs its own task. Output from one session is sent only to that session.
 - **Plan/Act mode.** Switching mode in a tab does not change the sidebar or other tabs.
-- **Model override.** A tab can use a different model from the rest of the window (see below).
+- **Model settings.** A tab starts with the sidebar's model and keeps its own model settings from then on (see below).
 - **Working directory, if you give it one.** A tab opened on a folder runs its tasks there (see [Working directory](#working-directory)).
 
 ## What is shared
 
 - **MCP servers.** All sessions use the same server connections.
 - **Account and sign-in.** Signing in or out applies to every session.
-- **Global settings.** Anything other than the mode and the tab's model override is global.
+- **Global settings.** Anything other than the mode and the tab's model settings is global.
 - **Model lists and task history.**
 - **The workspace, by default.** The sidebar and every tab that was not opened on a folder work in the window's workspace, with the same files and checkpoints.
 
@@ -80,31 +80,29 @@ This behaviour is covered by unit tests but has not been tried in a live window 
 
 ## Which model a tab uses
 
-A tab starts with the same model as the sidebar. Settings resolve in this order, highest first:
+When a tab opens, it takes a copy of the model settings the sidebar has at that moment: the provider, the model, and the settings that go with them, such as reasoning effort, region and base URLs. If `.evercline/project.json` pins a model, the copy holds the pinned values.
 
-1. Remote (organization) config
-2. The tab's own override
-3. The project config in `.evercline/project.json`
-4. Global settings
+From then on the copy belongs to the tab:
 
-So a tab follows the project config if there is one, otherwise the global model, and an override set in the tab wins over both.
+- Changing the model in the sidebar or in another tab does not change the model of a tab that is already open. This also applies to a tab whose model you never changed.
+- Editing the model in `.evercline/project.json` does not change the model of a tab that is already open.
+- A tab opened later starts with the sidebar's model as it is then.
 
-This means a tab can use any model, including when `.evercline/project.json` pins one. The override works per setting: if the project pins the provider, model and region and the tab changes only the model, the pinned provider and region still apply. The sidebar cannot override a pin. A model set by remote (organization) config cannot be changed from a tab.
+A tab can use any model, including when `.evercline/project.json` pins one. The sidebar cannot override a pin.
+
+Remote (organization) config still outranks a tab's own settings. A model set by remote config cannot be changed from a tab, and a change to it reaches open tabs.
 
 ### Changing the model in a tab
 
-Open the tab's settings (the **Settings** button in the tab's title bar, or the model name under the chat input) and pick a provider or model as usual. The change is kept as an override for that tab only. The sidebar and other tabs keep their model.
+Open the tab's settings (the **Settings** button in the tab's title bar, or the model name under the chat input) and pick a provider or model as usual. The change applies to that tab only. The sidebar and other tabs keep their model.
 
-The top of the API Configuration section in a tab shows which state the tab is in:
+The top of the API Configuration section in a tab says **"This tab has its own model settings."** and shows a **Use the sidebar's model** button.
 
-- **"This tab follows the default model."** The tab has no model override.
-- **"This tab uses its own model settings."** The tab has an override, and a **Reset to default** button is shown.
+### Taking the sidebar's model again
 
-Picking the same value the tab would inherit removes the override for that setting.
+Click **Use the sidebar's model** in the tab's API Configuration section. The tab replaces its model settings with a new copy of the sidebar's current ones (the project config or global model). If a task is running in the tab, its next request uses that model. The tab's Plan/Act mode is not changed.
 
-### Resetting a tab to the default model
-
-Click **Reset to default** in the tab's API Configuration section. The tab drops its model overrides and follows the project config or global model again. If a task is running in the tab, its next request uses the default model. The tab's Plan/Act mode is not changed.
+This is a one-time copy. Later model changes in the sidebar still do not reach the tab.
 
 ### What is not per tab
 
@@ -117,13 +115,15 @@ This behaviour is covered by unit tests but has not been tried in a live tab yet
 
 VS Code keeps EverCline tabs open across a window reload, and each tab gets its session back:
 
-- **Mode and model.** The tab's Plan/Act mode and model override are restored.
+- **Mode and model.** The tab's Plan/Act mode and model settings are restored. The tab comes back with its own model even if the sidebar's model was changed in the meantime.
 - **Task.** The task that was open in the tab is reopened from History. A task that was running comes back stopped, so click **Resume** to continue it.
 - **Folder.** A tab opened on a folder comes back in that folder.
 
 If the task is no longer in History, the tab comes back empty with its mode and model. If a tab has nothing saved to restore from, it starts as a new session. If the tab's folder no longer exists, or the folder that was saved for it is not a path that can be restored (it is not an absolute path, for example), a warning is shown and the tab comes back in the workspace without its previous task. It keeps its mode and model, and its title goes back to "EverCline".
 
 What a tab needs for this is saved with the tab itself by VS Code, not in EverCline's settings files. It holds the tab's mode, model settings, the id of its task, and the path of its folder if it has one. API keys are not part of it. Closing the tab discards it.
+
+A tab that was saved by an earlier build, which stored only the model settings that differed from the sidebar's, takes the missing settings from the sidebar once when it is restored. After that it keeps its own.
 
 This behaviour is covered by unit tests but has not been tried in a live window yet.
 
@@ -132,15 +132,16 @@ This behaviour is covered by unit tests but has not been tried in a live window 
 Closing a tab ends its session:
 
 - The tab's running task is stopped. The conversation saved so far stays in History.
-- The tab's mode and model override are discarded.
+- The tab's mode and model settings are discarded.
 - The sidebar and other tabs are not affected, and shared services such as MCP servers keep running.
 
 ## Current limitations
 
 - **A task does not keep running through a window reload.** It is reopened stopped and has to be resumed.
-- **A tab's model override is only shown in settings.** The model name under the chat input does not mark an override.
-- **A tab's model override lasts only as long as the tab.** It survives a window reload and is discarded when the tab is closed.
-- **Turning off "Use different models for Plan and Act modes" from a tab** copies the current mode's model to the other mode in that tab only, as a tab override. The global Plan and Act models are not synced. Change this setting from the sidebar.
+- **Nothing in the chat view marks that a tab's model differs from the sidebar's.** The notice is only in settings.
+- **A tab's model settings last only as long as the tab.** They survive a window reload and are discarded when the tab is closed.
+- **A tab's Plan/Act mode follows the sidebar's until you switch mode in the tab.** Only the model settings are copied when the tab opens.
+- **Turning off "Use different models for Plan and Act modes" from a tab** copies the current mode's model to the other mode in that tab only. The global Plan and Act models are not synced. Change this setting from the sidebar.
 - **A tab's folder cannot be changed.** Open another tab to work in a different folder. There is no button for this yet, only the Command Palette command.
 - **A folder tab still uses the workspace's project config and hooks** (see [Working directory](#working-directory)).
 - **A file from outside a folder tab's folder cannot be dropped into its chat.** This includes files in the window's workspace. The file is not added, and the error is only written to the log. Type the absolute path instead. See [Backlog](#backlog).
@@ -187,8 +188,9 @@ Things worth checking on a first run:
 - Switch Plan/Act in the tab. The sidebar's mode should not change.
 - Close the tab while the sidebar task is running. The sidebar task should continue.
 - Focus the tab and confirm the New Task, History, and Settings buttons appear in its title bar.
-- Change the model in the tab's settings. The sidebar's model should not change, and the tab should show "This tab uses its own model settings."
-- Click **Reset to default** in the tab. The tab should show the sidebar's model again.
+- Open a tab, then change the model in the sidebar. The tab should keep the model it opened with. A tab opened after the change should start with the new model.
+- Change the model in the tab's settings. The sidebar's model should not change. The tab's settings should show "This tab has its own model settings."
+- Click **Use the sidebar's model** in the tab. The tab should show the sidebar's current model. Change the sidebar's model again: the tab should not follow.
 - Give a tab its own mode and model, start a task in it, then run **Developer: Reload Window**. The tab should come back with the same mode and model, and with its task waiting to be resumed.
 - Reload with a tab that has no task. It should come back empty, with its mode and model.
 - Close a tab, then reload. The closed tab should not come back.

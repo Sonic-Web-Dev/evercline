@@ -90,12 +90,14 @@ describe("Restoring an editor tab session", () => {
 			manager.setGlobalState("actModeApiProvider", "anthropic")
 			const tab = createTabController("tab-1")
 
+			// A tab that was only opened already holds its copy of the sidebar's model settings
 			const empty = await tab.getStateToPostToWebview()
 			assert.deepEqual(empty.tabRestoreState, {
 				version: TAB_RESTORE_STATE_VERSION,
 				sessionId: "tab-1",
 				taskId: undefined,
-				overrides: {},
+				overrides: { actModeApiProvider: "anthropic" },
+				modelSettingsComplete: true,
 			})
 
 			tab.stateManager.setScopedSetting("mode", "plan")
@@ -108,6 +110,7 @@ describe("Restoring an editor tab session", () => {
 				sessionId: "tab-1",
 				taskId: "task-1",
 				overrides: { mode: "plan", actModeApiProvider: "openrouter" },
+				modelSettingsComplete: true,
 			})
 		})
 
@@ -200,6 +203,51 @@ describe("Restoring an editor tab session", () => {
 			assert.equal(manager.getApiConfiguration().actModeApiProvider, "anthropic")
 			// Opened as a task from history, so it waits for the user to resume it
 			sinon.assert.calledOnceWithExactly(initTask, undefined, undefined, undefined, item)
+		})
+
+		it("keeps the restored tab's model when the sidebar's model changed while the window was closed", async () => {
+			const manager = installStateManager()
+			installSharedServices()
+			manager.setGlobalState("actModeApiProvider", "anthropic")
+			manager.setGlobalState("actModeApiModelId", "sidebar-new-model")
+			manager.setGlobalState("awsRegion", "us-east-1")
+			const tab = createTabController()
+
+			// Saved by a tab that kept a full copy: it had no region set
+			await tab.restoreTabSession({
+				taskId: undefined,
+				overrides: { actModeApiProvider: "anthropic", actModeApiModelId: "tab-model" },
+				modelSettingsComplete: true,
+			})
+
+			const configuration = tab.stateManager.getApiConfiguration()
+			assert.equal(configuration.actModeApiModelId, "tab-model")
+			assert.equal(configuration.awsRegion, undefined)
+			assert.deepEqual(tab.stateManager.getScopeOverrides(), {
+				actModeApiProvider: "anthropic",
+				actModeApiModelId: "tab-model",
+			})
+		})
+
+		it("fills the model settings missing from state saved by an older version from the sidebar, once", async () => {
+			const manager = installStateManager()
+			installSharedServices()
+			manager.setGlobalState("actModeApiProvider", "anthropic")
+			manager.setGlobalState("actModeApiModelId", "sidebar-model")
+			const tab = createTabController()
+
+			// The older version saved only what differed from the sidebar
+			await tab.restoreTabSession({ taskId: undefined, overrides: { mode: "plan", actModeApiProvider: "openrouter" } })
+
+			assert.equal(tab.stateManager.getGlobalSettingsKey("mode"), "plan")
+			assert.equal(tab.stateManager.getApiConfiguration().actModeApiProvider, "openrouter")
+			assert.equal(tab.stateManager.getApiConfiguration().actModeApiModelId, "sidebar-model")
+
+			// From here on the tab no longer follows the sidebar
+			manager.setScopedSettingsBatch({ actModeApiModelId: "sidebar-newer-model" })
+			assert.equal(tab.stateManager.getApiConfiguration().actModeApiModelId, "sidebar-model")
+			const saved = await tab.getStateToPostToWebview()
+			assert.equal(saved.tabRestoreState?.modelSettingsComplete, true)
 		})
 
 		it("opens no task for a tab that had none", async () => {

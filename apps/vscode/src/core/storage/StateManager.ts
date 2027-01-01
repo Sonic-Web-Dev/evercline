@@ -65,6 +65,13 @@ export interface SessionScopeOptions {
 	 */
 	isolated?: boolean
 	/**
+	 * When true, the session takes a copy of the model settings it would inherit when it is
+	 * created and resolves model settings from that copy only. Later changes to the global or
+	 * project model settings (the sidebar picks another model) do not reach it. Used by editor
+	 * tabs. Requires `isolated`.
+	 */
+	ownModelSettings?: boolean
+	/**
 	 * When true, the session keeps its own rule, workflow and skill toggles in memory instead of
 	 * using the workspace's. Used by an editor tab with its own working directory: the stored
 	 * toggles list the workspace's files, and refreshing them for another directory would drop them.
@@ -80,6 +87,9 @@ export interface SessionScopeOptions {
 /** The workspace state keys a session can hold for itself (see SessionScopeOptions.ownWorkspaceToggles). */
 const WORKSPACE_TOGGLE_KEYS = new Set<string>(LocalStateKeys)
 
+/** The settings a session can hold a full copy of (see SessionScopeOptions.ownModelSettings). */
+const MODEL_SETTINGS_KEYS = new Set<string>(ApiHandlerSettingsKeys)
+
 /**
  * Settings scope for one session (the sidebar or an editor tab).
  * Each session resolves its own task settings and, when isolated, its own overrides.
@@ -87,6 +97,8 @@ const WORKSPACE_TOGGLE_KEYS = new Set<string>(LocalStateKeys)
 interface SessionScope {
 	readonly id: string
 	readonly isolated: boolean
+	/** When true, model settings are resolved from `overrides` only and never inherited. */
+	readonly ownsModelSettings: boolean
 	/** Task whose settings this session currently resolves. */
 	taskId?: string
 	/** In-memory overrides for this session only (never persisted by StateManager). */
@@ -127,7 +139,7 @@ export class StateManager {
 	/** Process-wide overrides (e.g. CLI flags). Not tied to a session. */
 	private sessionOverrideCache: Partial<Settings> = {}
 	/** Scope used when the state manager is accessed directly rather than through forSession(). */
-	private readonly rootScope: SessionScope = { id: "root", isolated: false, overrides: {} }
+	private readonly rootScope: SessionScope = { id: "root", isolated: false, ownsModelSettings: false, overrides: {} }
 	private readonly sessionScopes = new Map<string, SessionScope>()
 	private readonly sessionViews = new Map<string, StateManager>()
 	private remoteConfigCache: Partial<RemoteConfigFields> = {} as RemoteConfigFields
@@ -518,12 +530,18 @@ export class StateManager {
 			return existing
 		}
 
+		const isolated = options.isolated ?? false
 		const scope: SessionScope = {
 			id: sessionId,
-			isolated: options.isolated ?? false,
+			isolated,
+			ownsModelSettings: isolated && (options.ownModelSettings ?? false),
 			overrides: {},
 			workspaceToggles: options.ownWorkspaceToggles ? {} : undefined,
 			cwd: options.cwd || undefined,
+		}
+		if (scope.ownsModelSettings) {
+			// The model the session starts with. From here on it is the session's own.
+			scope.overrides = this.inheritedModelSettings(scope)
 		}
 		this.sessionScopes.set(sessionId, scope)
 
@@ -544,7 +562,9 @@ export class StateManager {
 			setScopedSetting: (key, value) => this.writeScopedSetting(scope, key, value),
 			setScopedSettingsBatch: (updates) => this.writeScopedSettings(scope, updates),
 			getScopeOverrides: () => ({ ...scope.overrides }),
-			replaceScopeOverrides: (overrides) => this.replaceScopeOverridesIn(scope, overrides),
+			hasOwnModelSettings: () => scope.ownsModelSettings,
+			replaceScopeOverrides: (overrides, modelSettingsComplete) =>
+				this.replaceScopeOverridesIn(scope, overrides, modelSettingsComplete),
 			clearScopeOverrides: (keys) => this.clearScopeOverridesIn(scope, keys),
 			getWorkspaceStateKey: (key) => this.readWorkspaceState(scope, key),
 			setWorkspaceState: (key, value) => this.writeWorkspaceState(scope, key, value),
@@ -612,14 +632,27 @@ export class StateManager {
 	}
 
 	/**
-	 * Replace this session's overrides (used when restoring a tab). Ignored unless the session is isolated.
+	 * Whether this session resolves model settings from its own copy instead of inheriting them
+	 * (see SessionScopeOptions.ownModelSettings). Always false for the shared instance.
 	 */
-	replaceScopeOverrides(overrides: Partial<Settings>): void {
-		this.replaceScopeOverridesIn(this.rootScope, overrides)
+	hasOwnModelSettings(): boolean {
+		return false
+	}
+
+	/**
+	 * Replace this session's overrides (used when restoring a tab). Ignored unless the session is isolated.
+	 *
+	 * @param modelSettingsComplete For a session with its own model settings: true when `overrides`
+	 * holds all of them, so a model setting that is absent is unset. Otherwise absent model settings
+	 * are taken from what the session would inherit now (state saved before tabs kept a full copy).
+	 */
+	replaceScopeOverrides(overrides: Partial<Settings>, modelSettingsComplete = false): void {
+		this.replaceScopeOverridesIn(this.rootScope, overrides, modelSettingsComplete)
 	}
 
 	/**
 	 * Drop this session's overrides so it inherits project and global settings again.
+	 * A session with its own model settings takes a new copy of the model settings that are dropped.
 	 * @param keys Limit the reset to these keys; omit to clear every override.
 	 */
 	clearScopeOverrides(keys?: readonly SettingsKey[]): void {
@@ -653,7 +686,13 @@ export class StateManager {
 		}
 		for (const [key, value] of Object.entries(updates)) {
 			const settingsKey = key as keyof Settings
-			if (value === undefined || isDeepStrictEqual(value, this.readBaseSetting(scope, settingsKey))) {
+			// A session with its own model settings keeps a value that equals the inherited one:
+			// dropping it would make the session follow later changes to the inherited value.
+			const keepsEqualValue = scope.ownsModelSettings && MODEL_SETTINGS_KEYS.has(key)
+			if (
+				value === undefined ||
+				(!keepsEqualValue && isDeepStrictEqual(value, this.readBaseSetting(scope, settingsKey)))
+			) {
 				delete scope.overrides[settingsKey]
 			} else {
 				Object.assign(scope.overrides, { [settingsKey]: value })
@@ -661,21 +700,51 @@ export class StateManager {
 		}
 	}
 
-	private replaceScopeOverridesIn(scope: SessionScope, overrides: Partial<Settings>): void {
+	private replaceScopeOverridesIn(scope: SessionScope, overrides: Partial<Settings>, modelSettingsComplete = false): void {
 		if (!scope.isolated) {
 			return
 		}
-		scope.overrides = { ...overrides }
+		scope.overrides =
+			scope.ownsModelSettings && !modelSettingsComplete
+				? { ...this.inheritedModelSettings(scope), ...overrides }
+				: { ...overrides }
 	}
 
 	private clearScopeOverridesIn(scope: SessionScope, keys?: readonly SettingsKey[]): void {
 		if (!keys) {
-			scope.overrides = {}
+			scope.overrides = scope.ownsModelSettings ? this.inheritedModelSettings(scope) : {}
 			return
 		}
 		for (const key of keys) {
 			delete scope.overrides[key]
 		}
+		if (scope.ownsModelSettings) {
+			Object.assign(
+				scope.overrides,
+				this.inheritedModelSettings(
+					scope,
+					keys.filter((key) => MODEL_SETTINGS_KEYS.has(key)),
+				),
+			)
+		}
+	}
+
+	/**
+	 * A copy of the model settings a session would inherit right now (unset ones are left out).
+	 */
+	private inheritedModelSettings(
+		scope: SessionScope,
+		keys: readonly SettingsKey[] = ApiHandlerSettingsKeys,
+	): Partial<Settings> {
+		const settings: Partial<Settings> = {}
+		for (const key of keys) {
+			const value = this.readBaseSetting(scope, key)
+			if (value !== undefined) {
+				// Copied, so that a later change to a shared object (model info) does not reach the session
+				Object.assign(settings, { [key]: structuredClone(value) })
+			}
+		}
+		return settings
 	}
 
 	private taskSettingsFor(taskId: string): Partial<Settings> {
@@ -1326,7 +1395,7 @@ export class StateManager {
 						// Full settings payloads echo inherited values too; matching the inherited
 						// value means "no override", which also undoes an earlier one.
 						const settingsKey = key as keyof Settings
-						if (isDeepStrictEqual(value, this.readBaseSetting(scope, settingsKey))) {
+						if (!scope.ownsModelSettings && isDeepStrictEqual(value, this.readBaseSetting(scope, settingsKey))) {
 							delete scope.overrides[settingsKey]
 						} else {
 							Object.assign(scope.overrides, { [settingsKey]: value })
@@ -1667,6 +1736,10 @@ export class StateManager {
 		const scopeValue = scope.overrides[key]
 		if (scopeValue !== undefined) {
 			return scopeValue as Settings[K]
+		}
+		if (scope.ownsModelSettings && MODEL_SETTINGS_KEYS.has(key)) {
+			// The session's copy is all it resolves: a model setting it does not hold is unset
+			return undefined as Settings[K]
 		}
 		return this.readBaseSetting(scope, key)
 	}

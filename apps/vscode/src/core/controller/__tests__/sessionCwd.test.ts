@@ -216,6 +216,7 @@ describe("A session with its own working directory", () => {
 				sessionId: "tab-1",
 				taskId: undefined,
 				overrides: {},
+				modelSettingsComplete: true,
 				cwd: dir,
 			})
 			assert.equal(parseTabRestoreState(JSON.parse(JSON.stringify(saved)))?.cwd, dir)
@@ -231,6 +232,7 @@ describe("A session with its own working directory", () => {
 				sessionId: "tab-1",
 				taskId: undefined,
 				overrides: {},
+				modelSettingsComplete: true,
 			})
 			// Handlers are also called with partial controllers (CLI, tests)
 			assert.equal(getSessionCwd({} as Controller), undefined)

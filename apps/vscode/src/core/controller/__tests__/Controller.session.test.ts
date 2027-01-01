@@ -189,39 +189,40 @@ describe("Controller sessions", () => {
 		assert.deepEqual(reopened.getScopeOverrides(), {})
 	})
 
-	it("refreshes a tab that follows the global model when another session changes it, and leaves a tab that overrides it alone", async () => {
+	it("leaves open tabs on their own model when the sidebar changes its model, and gives a tab opened later the new one", async () => {
 		const manager = installStateManager()
 		installSharedServices()
 		manager.setGlobalState("mode", "act")
 		manager.setGlobalState("actModeApiModelId", "old-model")
 		const { owner } = createOwner()
-		const following = createTabController(owner, "tab-follows")
-		const overriding = createTabController(owner, "tab-overrides")
-		overriding.stateManager.setScopedSettingsBatch({ actModeApiModelId: "tab-model" })
+		// Opened while the sidebar used old-model, and never changed in the tab
+		const untouched = createTabController(owner, "tab-untouched")
+		const changed = createTabController(owner, "tab-changed")
+		changed.stateManager.setScopedSettingsBatch({ actModeApiModelId: "tab-model" })
 		await afterAnnouncements()
-		const followingPost = sinon.stub(following, "postStateToWebview").resolves()
-		const overridingPost = sinon.stub(overriding, "postStateToWebview").resolves()
-		const rebuiltHandler = { rebuilt: true }
-		const buildApiHandler = sinon.stub(coreApi, "buildApiHandler").returns(rebuiltHandler as never)
-		const followingTask = attachTask(following, "ulid-follows")
-		const overridingTask = attachTask(overriding, "ulid-overrides")
+		const untouchedPost = sinon.stub(untouched, "postStateToWebview").resolves()
+		const changedPost = sinon.stub(changed, "postStateToWebview").resolves()
+		const buildApiHandler = sinon.stub(coreApi, "buildApiHandler").returns({ rebuilt: true } as never)
+		const untouchedTask = attachTask(untouched, "ulid-untouched")
+		const changedTask = attachTask(changed, "ulid-changed")
 
 		// What the sidebar does when the user picks another model
 		manager.setScopedSettingsBatch({ actModeApiModelId: "new-model" })
 		await afterAnnouncements()
 
-		// The following tab shows the new model and its running task uses it
-		sinon.assert.calledOnce(followingPost)
-		assert.equal(followingTask.api, rebuiltHandler)
-		sinon.assert.calledOnce(buildApiHandler)
-		const [configuration, mode] = buildApiHandler.firstCall.args
-		assert.equal(configuration.actModeApiModelId, "new-model")
-		assert.equal(configuration.ulid, "ulid-follows")
-		assert.equal(mode, "act")
-		// The tab with its own model keeps it, and is not disturbed
-		sinon.assert.notCalled(overridingPost)
-		assert.deepEqual(overridingTask.api, { rebuilt: false })
-		assert.equal(overriding.stateManager.getApiConfiguration().actModeApiModelId, "tab-model")
+		// Neither tab is refreshed, and their running tasks keep their handlers
+		sinon.assert.notCalled(untouchedPost)
+		sinon.assert.notCalled(changedPost)
+		sinon.assert.notCalled(buildApiHandler)
+		assert.deepEqual(untouchedTask.api, { rebuilt: false })
+		assert.deepEqual(changedTask.api, { rebuilt: false })
+		assert.equal(untouched.stateManager.getApiConfiguration().actModeApiModelId, "old-model")
+		assert.equal(changed.stateManager.getApiConfiguration().actModeApiModelId, "tab-model")
+		assert.equal(manager.getApiConfiguration().actModeApiModelId, "new-model")
+
+		// A tab opened now starts with the sidebar's current model
+		const later = createTabController(owner, "tab-later")
+		assert.equal(later.stateManager.getApiConfiguration().actModeApiModelId, "new-model")
 	})
 
 	it("rebuilds the handler of a tab that follows the global mode when that mode changes, and not of a tab with its own mode", async () => {

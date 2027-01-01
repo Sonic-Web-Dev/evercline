@@ -130,7 +130,7 @@ describe("Session model overrides", () => {
 	})
 
 	describe("resetSessionModelOverrides", () => {
-		it("drops a tab's model overrides, keeps its mode and rebuilds the running task's handler", async () => {
+		it("replaces a tab's model settings with the sidebar's, keeps its mode and rebuilds the running task's handler", async () => {
 			const manager = installStateManager()
 			installSharedServices()
 			manager.setGlobalState("mode", "act")
@@ -149,7 +149,12 @@ describe("Session model overrides", () => {
 
 			await resetSessionModelOverrides(tab, EmptyRequest.create({}))
 
-			assert.deepEqual(tab.stateManager.getScopeOverrides(), { mode: "plan" })
+			// The tab holds a new copy of the sidebar's model settings; what the sidebar has not set is gone
+			assert.deepEqual(tab.stateManager.getScopeOverrides(), { mode: "plan", actModeApiProvider: "anthropic" })
+			assert.equal(tab.stateManager.getApiConfiguration().actModeApiProvider, "anthropic")
+			assert.equal(tab.stateManager.getApiConfiguration().actModeOpenRouterModelId, undefined)
+			// The copy is the tab's own: a later change in the sidebar does not reach it
+			manager.setScopedSettingsBatch({ actModeApiProvider: "bedrock" })
 			assert.equal(tab.stateManager.getApiConfiguration().actModeApiProvider, "anthropic")
 			assert.equal(task.api, rebuiltHandler)
 			sinon.assert.calledOnce(buildApiHandler)
@@ -193,18 +198,23 @@ describe("Session model overrides", () => {
 			assert.deepEqual(manager.getGlobalSettingsKey("actModeOpenRouterModelInfo"), inheritedModelInfo)
 		})
 
-		it("go to global state from a tab that follows the inherited model", () => {
+		it("stay in a tab that still has the model it was opened with", () => {
 			const manager = installStateManager()
 			installSharedServices()
 			manager.setGlobalState("actModeOpenRouterModelId", "global/model")
 			const tab = createTabController()
-			// An override of another setting does not make this model the tab's own
 			tab.stateManager.setScopedSetting("mode", "plan")
 
 			setSettingFollowingModel(tab, "actModeOpenRouterModelId", "actModeOpenRouterModelInfo", inheritedModelInfo)
 
-			assert.deepEqual(manager.getGlobalSettingsKey("actModeOpenRouterModelInfo"), inheritedModelInfo)
-			assert.deepEqual(tab.stateManager.getScopeOverrides(), { mode: "plan" })
+			// The tab resolves model settings from its own copy, so the info has to be in it
+			assert.deepEqual(tab.stateManager.getApiConfiguration().actModeOpenRouterModelInfo, inheritedModelInfo)
+			assert.deepEqual(tab.stateManager.getScopeOverrides(), {
+				mode: "plan",
+				actModeOpenRouterModelId: "global/model",
+				actModeOpenRouterModelInfo: inheritedModelInfo,
+			})
+			assert.equal(manager.getGlobalSettingsKey("actModeOpenRouterModelInfo"), undefined)
 		})
 
 		it("go to global state from a controller that is not a tab", () => {
@@ -243,7 +253,7 @@ describe("Session model overrides", () => {
 	})
 
 	describe("state sent to the webview", () => {
-		it("tells a tab that it is a tab and which model settings it overrides", async () => {
+		it("tells a tab that it is a tab and which model settings it holds", async () => {
 			const manager = installStateManager()
 			installSharedServices()
 			// The state payload also reads the endpoint configuration and the Codex sign-in state,
@@ -254,15 +264,16 @@ describe("Session model overrides", () => {
 			const tab = createTabController()
 			tab.stateManager.setScopedSetting("mode", "plan")
 
-			const inherited = await tab.getStateToPostToWebview()
-			assert.equal(inherited.isTabSession, true)
-			// The tab's mode is its own, but it is not a model setting
-			assert.deepEqual(inherited.sessionModelOverrideKeys, [])
+			const opened = await tab.getStateToPostToWebview()
+			assert.equal(opened.isTabSession, true)
+			// The copy taken when the tab opened. The tab's mode is its own, but it is not a model setting
+			assert.deepEqual(opened.sessionModelOverrideKeys, ["actModeApiProvider"])
+			assert.equal(opened.apiConfiguration?.actModeApiProvider, "anthropic")
 
 			tab.stateManager.setScopedSettingsBatch({ actModeApiProvider: "openrouter" })
-			const overridden = await tab.getStateToPostToWebview()
-			assert.deepEqual(overridden.sessionModelOverrideKeys, ["actModeApiProvider"])
-			assert.equal(overridden.apiConfiguration?.actModeApiProvider, "openrouter")
+			const changed = await tab.getStateToPostToWebview()
+			assert.deepEqual(changed.sessionModelOverrideKeys, ["actModeApiProvider"])
+			assert.equal(changed.apiConfiguration?.actModeApiProvider, "openrouter")
 		})
 	})
 })

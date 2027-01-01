@@ -5,10 +5,11 @@ import type { Controller } from "../index"
  * Store settings that describe a selected model (its model info, a refreshed model id,
  * its reasoning effort) in the same place as the model selection they belong to.
  *
- * An editor tab can override the model. Data about that model must then stay in the tab too:
+ * An editor tab has its own model settings. Data about its model must then stay in the tab too:
  * writing it to global state would attach one model's details to another model's id for every
- * other session. When the tab follows the inherited model, the data is written to global state,
- * exactly as the sidebar writes it, so the tab does not gain an override the user never chose.
+ * other session, and the tab itself would not read it back. A session that only overrides some
+ * settings keeps the data with the model selection: in the session when it overrides the
+ * selection, otherwise in global state, exactly as the sidebar writes it.
  *
  * The destination is decided once for the whole batch, before anything is written.
  *
@@ -19,7 +20,7 @@ import type { Controller } from "../index"
 export function setSettingsFollowingModel(controller: Controller, modelIdKey: SettingsKey, updates: Partial<Settings>): void {
 	// Only an editor tab holds overrides; for every other session this is empty
 	const overrides = controller.stateManager.getScopeOverrides?.() ?? {}
-	if (Object.hasOwn(overrides, modelIdKey)) {
+	if (controller.stateManager.hasOwnModelSettings?.() || Object.hasOwn(overrides, modelIdKey)) {
 		controller.stateManager.setScopedSettingsBatch(updates)
 	} else {
 		controller.stateManager.setGlobalStateBatch(updates)

@@ -19,6 +19,12 @@ export interface TabRestoreState {
 	taskId?: string
 	/** The tab's own Plan/Act mode and model settings. Secrets are not settings, so they are never in here. */
 	overrides: Partial<Settings>
+	/**
+	 * True when `overrides` holds every model setting of the tab, so one that is absent is unset.
+	 * Absent in state saved before tabs kept a full copy of their model settings: there `overrides`
+	 * holds only what differed from the sidebar, and the rest is taken from the sidebar on restore.
+	 */
+	modelSettingsComplete?: boolean
 	/** The tab's own working directory (absolute path). Absent when the tab works in the window's workspace. */
 	cwd?: string
 }
@@ -75,6 +81,7 @@ export function parseTabRestoreState(value: unknown): TabRestoreState | undefine
 		sessionId,
 		taskId: typeof taskId === "string" && taskId.length > 0 ? taskId : undefined,
 		overrides: restoredOverrides as Partial<Settings>,
+		...(value.modelSettingsComplete === true ? { modelSettingsComplete: true } : {}),
 		...(restoredCwd ? { cwd: restoredCwd } : {}),
 	}
 }

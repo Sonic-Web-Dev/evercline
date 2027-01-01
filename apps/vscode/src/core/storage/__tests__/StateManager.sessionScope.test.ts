@@ -497,6 +497,136 @@ describe("StateManager session scopes", () => {
 		assert.equal(events[0].affects("tab-follows"), true)
 	})
 
+	describe("a session with its own model settings", () => {
+		const ownModel = { isolated: true, ownModelSettings: true }
+
+		it("starts with a copy of the inherited model settings and keeps it when they change", async () => {
+			const { manager } = createInitializedManager()
+			const modelInfo = { contextWindow: 1000, supportsPromptCache: false }
+			manager.setGlobalState("actModeApiProvider", "anthropic")
+			manager.setGlobalState("actModeApiModelId", "old-model")
+			manager.setGlobalState("actModeOpenRouterModelInfo", modelInfo)
+			const tab = manager.forSession("tab-1", ownModel)
+			await afterAnnouncements()
+			const events: SharedSettingsChangeEvent[] = []
+			manager.registerCallbacks({ onSharedSettingsChange: (event) => void events.push(event) })
+
+			assert.equal(tab.hasOwnModelSettings(), true)
+			assert.equal(manager.hasOwnModelSettings(), false)
+			assert.deepEqual(tab.getScopeOverrides(), {
+				actModeApiProvider: "anthropic",
+				actModeApiModelId: "old-model",
+				actModeOpenRouterModelInfo: modelInfo,
+			})
+
+			// What the sidebar does when the user picks another model, including a setting that was unset
+			manager.setScopedSettingsBatch({ actModeApiModelId: "new-model", awsRegion: "us-east-1" })
+			modelInfo.contextWindow = 2000
+			await afterAnnouncements()
+
+			const configuration = tab.getApiConfiguration()
+			assert.equal(configuration.actModeApiModelId, "old-model")
+			assert.equal(configuration.awsRegion, undefined)
+			assert.equal(configuration.actModeOpenRouterModelInfo?.contextWindow, 1000)
+			assert.equal(manager.getApiConfiguration().actModeApiModelId, "new-model")
+			// The change is announced, but not as one that affects the tab
+			assert.equal(events.length, 1)
+			assert.equal(events[0].affects(undefined), true)
+			assert.equal(events[0].affects("tab-1"), false)
+			// A session opened now starts with the new model
+			assert.equal(manager.forSession("tab-2", ownModel).getApiConfiguration().actModeApiModelId, "new-model")
+		})
+
+		it("keeps a model setting that is set to the inherited value", () => {
+			const { manager } = createInitializedManager()
+			manager.setGlobalState("actModeApiModelId", "model-a")
+			manager.setGlobalState("planModeApiModelId", "model-a")
+			const tab = manager.forSession("tab-1", ownModel)
+
+			tab.setScopedSettingsBatch({ actModeApiModelId: "model-b" })
+			tab.setScopedSettingsBatch({ actModeApiModelId: "model-a" })
+			tab.setApiConfiguration({ planModeApiModelId: "model-a" })
+			manager.setScopedSettingsBatch({ actModeApiModelId: "model-c", planModeApiModelId: "model-c" })
+
+			assert.equal(tab.getApiConfiguration().actModeApiModelId, "model-a")
+			assert.equal(tab.getApiConfiguration().planModeApiModelId, "model-a")
+			// A model setting can still be unset
+			tab.setScopedSettingsBatch({ actModeApiModelId: undefined })
+			assert.equal(tab.getApiConfiguration().actModeApiModelId, undefined)
+		})
+
+		it("still inherits settings that are not model settings", () => {
+			const { manager } = createInitializedManager()
+			manager.setGlobalState("mode", "act")
+			const tab = manager.forSession("tab-1", ownModel)
+
+			manager.setGlobalState("preferredLanguage", "French")
+			manager.setScopedSetting("mode", "plan")
+
+			assert.equal(tab.getGlobalSettingsKey("preferredLanguage"), "French")
+			assert.equal(tab.getGlobalSettingsKey("mode"), "plan")
+		})
+
+		it("copies a project pin when it is created and lets remote config outrank its copy", () => {
+			const { manager } = createInitializedManager()
+			manager.setGlobalState("actModeApiModelId", "global-model")
+			Object.assign(manager, { projectProfileCache: { model: { actModeApiModelId: "pinned-model" } } })
+			const tab = manager.forSession("tab-1", ownModel)
+
+			Object.assign(manager, { projectProfileCache: { model: { actModeApiModelId: "newer-pin" } } })
+			assert.equal(tab.getApiConfiguration().actModeApiModelId, "pinned-model")
+
+			manager.setRemoteConfigField("actModeApiModelId", "remote-model")
+			assert.equal(tab.getApiConfiguration().actModeApiModelId, "remote-model")
+		})
+
+		it("takes a new copy of the model settings that are cleared and keeps its other overrides", () => {
+			const { manager } = createInitializedManager()
+			manager.setGlobalState("actModeApiProvider", "anthropic")
+			const tab = manager.forSession("tab-1", ownModel)
+			tab.setScopedSetting("mode", "plan")
+			tab.setScopedSettingsBatch({ actModeApiProvider: "openrouter", actModeOpenRouterModelId: "some/model" })
+			manager.setScopedSettingsBatch({ actModeApiProvider: "bedrock" })
+
+			tab.clearScopeOverrides(["actModeApiProvider", "actModeOpenRouterModelId"])
+			assert.deepEqual(tab.getScopeOverrides(), { mode: "plan", actModeApiProvider: "bedrock" })
+
+			manager.setScopedSettingsBatch({ actModeApiProvider: "gemini" })
+			tab.clearScopeOverrides()
+			assert.deepEqual(tab.getScopeOverrides(), { actModeApiProvider: "gemini" })
+		})
+
+		it("fills missing model settings on restore unless the restored set is complete", () => {
+			const { manager } = createInitializedManager()
+			manager.setGlobalState("actModeApiProvider", "anthropic")
+			manager.setGlobalState("actModeApiModelId", "global-model")
+			const tab = manager.forSession("tab-1", ownModel)
+
+			tab.replaceScopeOverrides({ mode: "plan", actModeApiProvider: "openrouter" })
+			assert.deepEqual(tab.getScopeOverrides(), {
+				mode: "plan",
+				actModeApiProvider: "openrouter",
+				actModeApiModelId: "global-model",
+			})
+
+			tab.replaceScopeOverrides({ actModeApiProvider: "openrouter" }, true)
+			assert.deepEqual(tab.getScopeOverrides(), { actModeApiProvider: "openrouter" })
+			assert.equal(tab.getApiConfiguration().actModeApiModelId, undefined)
+		})
+
+		it("is not given to a session that is not isolated", () => {
+			const { manager } = createInitializedManager()
+			manager.setGlobalState("actModeApiModelId", "old-model")
+			const sidebar = manager.forSession("sidebar", { ownModelSettings: true })
+
+			manager.setGlobalState("actModeApiModelId", "new-model")
+
+			assert.equal(sidebar.hasOwnModelSettings(), false)
+			assert.deepEqual(sidebar.getScopeOverrides(), {})
+			assert.equal(sidebar.getApiConfiguration().actModeApiModelId, "new-model")
+		})
+	})
+
 	it("stops announcing to a listener that unsubscribed, and keeps announcing when a listener fails", async () => {
 		const { manager } = createInitializedManager()
 		const removed = sinon.spy()

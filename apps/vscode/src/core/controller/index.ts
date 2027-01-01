@@ -211,11 +211,14 @@ export class Controller {
 		}
 		PromptRegistry.getInstance() // Ensure prompts and tools are registered
 		if (isTabSession && options.sessionId) {
-			// A tab keeps its own mode, model selection and task settings. With its own working
-			// directory it also keeps its own rule, workflow and skill toggles: the workspace's
-			// toggles list the workspace's files, and refreshing them for another directory drops them.
+			// A tab keeps its own mode, model selection and task settings. It starts with a copy of
+			// the model settings the sidebar has at that moment; later changes in the sidebar do not
+			// reach it. With its own working directory it also keeps its own rule, workflow and skill
+			// toggles: the workspace's toggles list the workspace's files, and refreshing them for
+			// another directory drops them.
 			this.stateManager = StateManager.get().forSession(options.sessionId, {
 				isolated: true,
+				ownModelSettings: true,
 				ownWorkspaceToggles: this.sessionCwd !== undefined,
 				cwd: this.sessionCwd,
 			})
@@ -536,11 +539,13 @@ export class Controller {
 	 * Call this before the tab's webview is attached, so the first state it receives is the restored one.
 	 * Does nothing for a session that is not an editor tab.
 	 */
-	async restoreTabSession(restore: Pick<TabRestoreState, "taskId" | "overrides">): Promise<void> {
+	async restoreTabSession(restore: Pick<TabRestoreState, "taskId" | "overrides" | "modelSettingsComplete">): Promise<void> {
 		if (!this.scopedSessionId) {
 			return
 		}
-		this.stateManager.replaceScopeOverrides(restore.overrides)
+		// State saved before tabs kept a full copy of their model settings holds only what differed
+		// from the sidebar. The rest is then taken from the sidebar once, here.
+		this.stateManager.replaceScopeOverrides(restore.overrides, restore.modelSettingsComplete === true)
 
 		if (!restore.taskId) {
 			return
@@ -1218,6 +1223,7 @@ export class Controller {
 					sessionId: this.scopedSessionId,
 					taskId: this.task?.taskId,
 					overrides: sessionOverrides,
+					...(this.stateManager.hasOwnModelSettings?.() ? { modelSettingsComplete: true } : {}),
 					...(this.sessionCwd ? { cwd: this.sessionCwd } : {}),
 				}
 			: undefined

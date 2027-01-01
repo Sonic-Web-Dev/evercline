@@ -5,9 +5,10 @@ import { Logger } from "@/shared/services/Logger"
 import type { Controller } from "../index"
 
 /**
- * Drops the model overrides held by the calling session, so it follows the project
- * and global model again. Only an editor tab holds overrides; for any other session
- * there is nothing to drop and the call only refreshes the webview.
+ * Replaces the model settings held by the calling session with the project and global
+ * ones as they are now (the sidebar's model). An editor tab takes them as a new copy of
+ * its own, so later changes in the sidebar still do not reach it. For any other session
+ * there is nothing to replace and the call only refreshes the webview.
  *
  * The session's Plan/Act mode is not a model setting and is left as it is.
  *
@@ -19,7 +20,7 @@ export async function resetSessionModelOverrides(controller: Controller, _reques
 	try {
 		controller.stateManager.clearScopeOverrides(ApiHandlerSettingsKeys)
 
-		// A running task keeps its handler until it is rebuilt, so rebuild it with the inherited model
+		// A running task keeps its handler until it is rebuilt, so rebuild it with the model taken over
 		if (controller.task) {
 			const currentMode = controller.stateManager.getGlobalSettingsKey("mode")
 			controller.task.api = buildApiHandler(
