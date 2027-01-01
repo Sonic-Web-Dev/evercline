@@ -99,7 +99,8 @@ export async function updateSettings(controller: Controller, request: UpdateSett
 
 		if (request.mode !== undefined) {
 			const mode = request.mode === PlanActMode.PLAN ? "plan" : "act"
-			controller.stateManager.setGlobalState("mode", mode)
+			// An editor tab keeps its own mode; the sidebar writes global state
+			controller.stateManager.setScopedSetting("mode", mode)
 		}
 
 		if (request.preferredLanguage !== undefined) {

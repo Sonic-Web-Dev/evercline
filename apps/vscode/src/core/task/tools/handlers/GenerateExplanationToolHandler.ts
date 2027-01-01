@@ -206,8 +206,14 @@ export class GenerateExplanationToolHandler implements IToolHandler, IPartialBlo
 			const apiConversationHistory = config.messageState.getApiConversationHistory()
 			const conversationContext = stringifyConversationHistory(apiConversationHistory)
 
-			// Set up the comment controller with reply handler
-			const commentController = await setupCommentController(apiConfiguration, changedFiles, conversationContext)
+			// Set up the comment controller with reply handler. The comments belong to the session
+			// this task runs in, so another session explaining its own changes keeps its comments.
+			const commentController = await setupCommentController(
+				apiConfiguration,
+				changedFiles,
+				conversationContext,
+				config.services.stateManager.getSessionId?.(),
+			)
 
 			// Build the diff content for the AI
 			const diffContent = buildDiffContent(changedFiles)

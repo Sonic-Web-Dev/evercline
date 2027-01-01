@@ -1,10 +1,10 @@
 import { Empty, EmptyRequest } from "@shared/proto/cline/common"
-import { Logger } from "@/shared/services/Logger"
 import { getRequestRegistry, StreamingResponseHandler } from "../grpc-handler"
 import { Controller } from "../index"
+import { SessionSubscriptions } from "../session-subscriptions"
 
-// Keep track of active worktrees button clicked subscriptions
-const activeWorktreesButtonClickedSubscriptions = new Set<StreamingResponseHandler<Empty>>()
+// Keep track of active worktrees button clicked subscriptions, grouped by the session that opened them
+const activeWorktreesButtonClickedSubscriptions = new SessionSubscriptions<Empty>("worktrees button clicked")
 
 /**
  * Subscribe to worktrees button clicked events
@@ -14,18 +14,13 @@ const activeWorktreesButtonClickedSubscriptions = new Set<StreamingResponseHandl
  * @param requestId The ID of the request (passed by the gRPC handler)
  */
 export async function subscribeToWorktreesButtonClicked(
-	_controller: Controller,
+	controller: Controller,
 	_request: EmptyRequest,
 	responseStream: StreamingResponseHandler<Empty>,
 	requestId?: string,
 ): Promise<void> {
-	// Add this subscription to the active subscriptions
-	activeWorktreesButtonClickedSubscriptions.add(responseStream)
-
-	// Register cleanup when the connection is closed
-	const cleanup = () => {
-		activeWorktreesButtonClickedSubscriptions.delete(responseStream)
-	}
+	// Add this subscription to the active subscriptions; cleanup runs when the connection is closed
+	const cleanup = activeWorktreesButtonClickedSubscriptions.add(controller, responseStream)
 
 	// Register the cleanup function with the request registry if we have a requestId
 	if (requestId) {
@@ -39,23 +34,16 @@ export async function subscribeToWorktreesButtonClicked(
 }
 
 /**
- * Send a worktrees button clicked event to all active subscribers
+ * Remove every worktrees button clicked subscription held by a controller (called when its session is disposed)
  */
-export async function sendWorktreesButtonClickedEvent(): Promise<void> {
-	// Send the event to all active subscribers
-	const promises = Array.from(activeWorktreesButtonClickedSubscriptions).map(async (responseStream) => {
-		try {
-			const event = Empty.create({})
-			await responseStream(
-				event,
-				false, // Not the last message
-			)
-		} catch (error) {
-			Logger.error("Error sending worktrees button clicked event:", error)
-			// Remove the subscription if there was an error
-			activeWorktreesButtonClickedSubscriptions.delete(responseStream)
-		}
-	})
+export function removeWorktreesButtonClickedSubscriptions(controller: Controller): void {
+	activeWorktreesButtonClickedSubscriptions.removeController(controller)
+}
 
-	await Promise.all(promises)
+/**
+ * Send a worktrees button clicked event to a session's subscribers
+ * @param controller The session whose webview should show the worktrees view; omit to send to every session
+ */
+export async function sendWorktreesButtonClickedEvent(controller?: Controller): Promise<void> {
+	await activeWorktreesButtonClickedSubscriptions.send(Empty.create({}), controller)
 }

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import path from "node:path"
 import { Controller } from "@core/controller/index"
 import axios from "axios"
@@ -8,36 +9,133 @@ import { ShowMessageType } from "@/shared/proto/host/window"
 import { Logger } from "@/shared/services/Logger"
 import { getNonce } from "./getNonce"
 
+/**
+ * "primary" is the host's main view (the sidebar in VS Code). "tab" is an additional
+ * session opened in an editor tab alongside it.
+ */
+export type WebviewProviderKind = "primary" | "tab"
+
+export interface WebviewProviderOptions {
+	kind?: WebviewProviderKind
+	/** Stable identifier for this session. Tabs pass their own so they can be restored after a reload. */
+	sessionId?: string
+	/** Working directory of a tab that does not follow the window's workspace. Ignored for the primary session. */
+	cwd?: string
+}
+
+export const PRIMARY_SESSION_ID = "primary"
+
 export abstract class WebviewProvider {
-	private static instance: WebviewProvider | null = null
+	private static readonly instances = new Set<WebviewProvider>()
+	private static primaryInstance: WebviewProvider | null = null
+	private static lastActiveInstance: WebviewProvider | null = null
+
 	controller: Controller
+	readonly kind: WebviewProviderKind
+	readonly sessionId: string
 
-	constructor(readonly context: ClineExtensionContext) {
-		WebviewProvider.instance = this
+	constructor(
+		readonly context: ClineExtensionContext,
+		options: WebviewProviderOptions = {},
+	) {
+		this.kind = options.kind ?? "primary"
+		this.sessionId = options.sessionId ?? (this.kind === "primary" ? PRIMARY_SESSION_ID : `tab-${randomUUID()}`)
 
-		// Create controller with cache service
-		this.controller = new Controller(context)
+		// An editor tab uses the MCP hub and auth services owned by the primary session
+		const sharedServicesOwner = this.kind === "tab" ? WebviewProvider.primaryInstance?.controller : undefined
+		if (this.kind === "tab" && !sharedServicesOwner) {
+			throw new Error("An editor tab session requires the primary session to be created first")
+		}
+
+		WebviewProvider.instances.add(this)
+		if (this.kind === "primary") {
+			WebviewProvider.primaryInstance = this
+		}
+
+		try {
+			this.controller = new Controller(context, {
+				sessionId: this.sessionId,
+				kind: this.kind,
+				sharedServicesOwner,
+				// Only a tab can have a working directory of its own
+				...(this.kind === "tab" && options.cwd ? { cwd: options.cwd } : {}),
+			})
+		} catch (error) {
+			// A session that failed to start must not stay registered
+			WebviewProvider.instances.delete(this)
+			if (WebviewProvider.primaryInstance === this) {
+				WebviewProvider.primaryInstance = null
+			}
+			throw error
+		}
 	}
 
 	async dispose() {
-		await this.controller.dispose()
-		WebviewProvider.instance = null
+		try {
+			await this.controller.dispose()
+		} finally {
+			WebviewProvider.instances.delete(this)
+			if (WebviewProvider.primaryInstance === this) {
+				WebviewProvider.primaryInstance = null
+			}
+			if (WebviewProvider.lastActiveInstance === this) {
+				WebviewProvider.lastActiveInstance = null
+			}
+		}
 	}
 
+	/**
+	 * Record this instance as the one the user interacted with most recently.
+	 * Hosts call this when the webview gains focus or becomes visible.
+	 */
+	public markActive(): void {
+		if (WebviewProvider.instances.has(this)) {
+			WebviewProvider.lastActiveInstance = this
+		}
+	}
+
+	/**
+	 * The primary instance (the sidebar in VS Code).
+	 */
 	public static getInstance(): WebviewProvider {
-		if (!WebviewProvider.instance) {
+		if (!WebviewProvider.primaryInstance) {
 			throw new Error("WebviewProvider instance not initialized. Make sure to create a WebviewProvider instance first.")
 		}
-		return WebviewProvider.instance
+		return WebviewProvider.primaryInstance
 	}
 
+	/**
+	 * The instance the user interacted with most recently, falling back to the primary instance.
+	 * Use this to route commands that should act on "the current session".
+	 */
+	public static getLastActiveInstance(): WebviewProvider {
+		return WebviewProvider.lastActiveInstance ?? WebviewProvider.getInstance()
+	}
+
+	/**
+	 * A visible instance, preferring the most recently active one, then the primary one.
+	 */
 	public static getVisibleInstance(): WebviewProvider | undefined {
-		return WebviewProvider.instance?.isVisible() ? WebviewProvider.instance : undefined
+		const candidates = [WebviewProvider.lastActiveInstance, WebviewProvider.primaryInstance, ...WebviewProvider.instances]
+		return candidates.find((instance): instance is WebviewProvider => !!instance?.isVisible())
+	}
+
+	public static getAllInstances(): WebviewProvider[] {
+		return [...WebviewProvider.instances]
+	}
+
+	public static getInstanceBySessionId(sessionId: string): WebviewProvider | undefined {
+		return WebviewProvider.getAllInstances().find((instance) => instance.sessionId === sessionId)
 	}
 
 	public static async disposeAllInstances() {
-		if (WebviewProvider.instance) {
-			await WebviewProvider.instance.dispose()
+		for (const instance of WebviewProvider.getAllInstances()) {
+			try {
+				await instance.dispose()
+			} catch (error) {
+				// One failing session must not stop the others from being disposed
+				Logger.error(`[WebviewProvider] Failed to dispose session ${instance.sessionId}:`, error)
+			}
 		}
 	}
 

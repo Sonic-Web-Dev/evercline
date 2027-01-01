@@ -11,9 +11,21 @@ export class AutoApprove {
 	// NOTE: This assumes that the task has a fixed set of workspace roots(which is currently true).
 	private workspacePathsCache: { paths: string[] } | null = null
 	private isMultiRootScenarioCache: boolean | null = null
+	// The task's working directory. Unset means the first workspace folder.
+	private readonly cwd?: string
 
-	constructor(stateManager: StateManager) {
+	constructor(stateManager: StateManager, cwd?: string) {
 		this.stateManager = stateManager
+		this.cwd = cwd || undefined
+	}
+
+	/**
+	 * Whether a path, relative to `cwd` unless absolute, is inside `cwd`.
+	 */
+	private isLocatedInCwd(cwd: string, actionPath: string): boolean {
+		// When called with a string cwd, resolveWorkspacePath returns a string
+		const absolutePath = resolveWorkspacePath(cwd, actionPath, "AutoApprove.shouldAutoApproveToolWithPath") as string
+		return isLocatedInPath(cwd, absolutePath)
 	}
 
 	/**
@@ -138,16 +150,14 @@ export class AutoApprove {
 			if (isMultiRootScenario) {
 				// Multi-root: check if file is in ANY workspace
 				isLocalRead = await isLocatedInWorkspace(autoApproveActionpath)
+				// A session with its own working directory may work outside the window's workspace folders
+				if (!isLocalRead && this.cwd) {
+					isLocalRead = this.isLocatedInCwd(this.cwd, autoApproveActionpath)
+				}
 			} else {
-				// Single-root: use existing logic
-				const cwd = await getCwd(getDesktopDir())
-				// When called with a string cwd, resolveWorkspacePath returns a string
-				const absolutePath = resolveWorkspacePath(
-					cwd,
-					autoApproveActionpath,
-					"AutoApprove.shouldAutoApproveToolWithPath",
-				) as string
-				isLocalRead = isLocatedInPath(cwd, absolutePath)
+				// Single-root: the task's working directory, or the first workspace folder
+				const cwd = this.cwd || (await getCwd(getDesktopDir()))
+				isLocalRead = this.isLocatedInCwd(cwd, autoApproveActionpath)
 			}
 		} else {
 			// If we do not get a path for some reason, default to a (safer) false return

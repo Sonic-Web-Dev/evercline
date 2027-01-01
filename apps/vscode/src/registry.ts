@@ -15,6 +15,14 @@ const ClineCommands = {
 	SettingsButton: prefix + ".settingsButtonClicked",
 	HistoryButton: prefix + ".historyButtonClicked",
 	WorktreesButton: prefix + ".worktreesButtonClicked",
+	// Opens another session in an editor tab, next to the sidebar
+	OpenInNewTab: prefix + ".openInNewTab",
+	// Opens an editor tab session whose tasks run in a folder the user picks
+	OpenInNewTabInFolder: prefix + ".openInNewTabInFolder",
+	// Title bar buttons of an editor tab session; they act on that tab, not on the sidebar
+	TabNewTask: prefix + ".tab.newTask",
+	TabHistory: prefix + ".tab.history",
+	TabSettings: prefix + ".tab.settings",
 	TerminalOutput: prefix + ".addTerminalOutputToChat",
 	AddToChat: prefix + ".addToChat",
 	FixWithCline: prefix + ".fixWithCline",
@@ -41,6 +49,8 @@ const ClineCommands = {
  */
 const ClineViewIds = {
 	Sidebar: name + ".SidebarProvider",
+	// View type of the editor tabs (webview panels) that host additional sessions
+	TabPanel: name + ".TabPanelProvider",
 }
 
 /**

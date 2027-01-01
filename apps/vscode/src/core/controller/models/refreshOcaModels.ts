@@ -14,8 +14,9 @@ import { createOcaHeaders } from "@/services/auth/oca/utils/utils"
 import { getAxiosSettings } from "@/shared/net"
 import { ShowMessageType } from "@/shared/proto/index.host"
 import { Logger } from "@/shared/services/Logger"
-import { GlobalStateAndSettings } from "@/shared/storage/state-keys"
+import type { Settings } from "@/shared/storage/state-keys"
 import { Controller } from ".."
+import { setSettingsFollowingModel } from "./sessionModelSettings"
 
 /**
  * Refreshes the Oca models and returns the updated model list
@@ -130,30 +131,28 @@ export async function refreshOcaModels(controller: Controller, request: StringRe
 					: models[actModeSelectedModelId].reasoningEffortOptions[0]
 			}
 
-			// Build updates object based on plan/act mode setting
-			const updates: Partial<GlobalStateAndSettings> = {}
-
-			if (planActSeparateModelsSetting) {
-				if (currentMode === "plan") {
-					updates.planModeOcaModelId = planModeSelectedModelId
-					updates.planModeOcaModelInfo = models[planModeSelectedModelId]
-					updates.planModeOcaReasoningEffort = planModeOcaReasoningEffort
-				} else {
-					updates.actModeOcaModelId = actModeSelectedModelId
-					updates.actModeOcaModelInfo = models[actModeSelectedModelId]
-					updates.actModeOcaReasoningEffort = actModeOcaReasoningEffort
-				}
-			} else {
-				updates.planModeOcaModelId = planModeSelectedModelId
-				updates.planModeOcaModelInfo = models[planModeSelectedModelId]
-				updates.planModeOcaReasoningEffort = planModeOcaReasoningEffort
-				updates.actModeOcaModelId = actModeSelectedModelId
-				updates.actModeOcaModelInfo = models[actModeSelectedModelId]
-				updates.actModeOcaReasoningEffort = actModeOcaReasoningEffort
+			// Build the updates for each mode based on plan/act mode setting
+			const planUpdates: Partial<Settings> = {
+				planModeOcaModelId: planModeSelectedModelId,
+				planModeOcaModelInfo: models[planModeSelectedModelId],
+				planModeOcaReasoningEffort: planModeOcaReasoningEffort,
 			}
+			const actUpdates: Partial<Settings> = {
+				actModeOcaModelId: actModeSelectedModelId,
+				actModeOcaModelInfo: models[actModeSelectedModelId],
+				actModeOcaReasoningEffort: actModeOcaReasoningEffort,
+			}
+			const updatePlanMode = !planActSeparateModelsSetting || currentMode === "plan"
+			const updateActMode = !planActSeparateModelsSetting || currentMode !== "plan"
 
-			// Update state directly using batch method
-			controller.stateManager.setGlobalStateBatch(updates)
+			// Each mode's values are stored where that mode's model selection lives: in an editor tab
+			// that overrides the OCA model they stay in the tab, otherwise they go to global state
+			if (updatePlanMode) {
+				setSettingsFollowingModel(controller, "planModeOcaModelId", planUpdates)
+			}
+			if (updateActMode) {
+				setSettingsFollowingModel(controller, "actModeOcaModelId", actUpdates)
+			}
 
 			HostProvider.window.showMessage({
 				type: ShowMessageType.INFORMATION,

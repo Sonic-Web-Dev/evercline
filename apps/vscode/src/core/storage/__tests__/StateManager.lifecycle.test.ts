@@ -29,7 +29,9 @@ function createInitializedManager() {
 		} as unknown as StorageContext,
 	]) as StateManager
 	Object.assign(manager, { isInitialized: true, globalStateCache: { taskHistory: [] } })
-	const writeTaskHistory = sinon.stub(disk, "writeTaskHistoryToState").resolves()
+	// Receives what would be written to an empty history file
+	const writeTaskHistory = sinon.stub()
+	sinon.stub(disk, "updateTaskHistoryState").callsFake(async (update) => writeTaskHistory(update([])))
 	return { manager, writeTaskHistory, setBatch }
 }
 

@@ -27,6 +27,40 @@
 			}
 		},
 		{
+			// A test window that keeps its EverCline data apart from the installed copy.
+			// EVERCLINE_DIR moves settings, API keys and workspace state. The user data folder
+			// moves what VS Code stores for the extension: task history, task files, MCP settings,
+			// checkpoints and saved tab state. Neither folder is wiped between launches.
+			// Still shared with the installed copy: Documents/EverCline (global rules, workflows,
+			// hooks), Documents/Cline/Agents and ~/.agents/skills.
+			"name": "Run Extension (isolated data)",
+			"type": "extensionHost",
+			"request": "launch",
+			"runtimeExecutable": "${execPath}",
+			"args": [
+				"--user-data-dir=${userHome}/.evercline-dev/vscode-user",
+				"--sync=off",
+				"--extensionDevelopmentPath=${workspaceFolder}/apps/vscode",
+				"--disable-workspace-trust",
+				"--disable-extension",
+				"saoudrizwan.claude-dev",
+				"--disable-extension",
+				"saoudrizwan.cline-nightly",
+				"${workspaceFolder}/apps/vscode"
+			],
+			"outFiles": [
+				"${workspaceFolder}/apps/vscode/dist/**/*.js"
+			],
+			"preLaunchTask": "${defaultBuildTask}",
+			"envFile": "${workspaceFolder}/apps/vscode/.env",
+			"env": {
+				"IS_DEV": "true",
+				"DEV_WORKSPACE_FOLDER": "${workspaceFolder}/apps/vscode",
+				"CLINE_ENVIRONMENT": "production",
+				"EVERCLINE_DIR": "${userHome}/.evercline-dev"
+			}
+		},
+		{
 			"name": "Run Extension (staging)",
 			"type": "extensionHost",
 			"request": "launch",

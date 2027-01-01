@@ -1,5 +1,7 @@
 import * as vscode from "vscode"
+import type { Controller } from "@/core/controller"
 import { sendAddToInputEvent } from "@/core/controller/ui/subscribeToAddToInput"
+import { WebviewProvider } from "@/core/webview"
 import { CommentReviewController, type OnReplyCallback, type ReviewComment } from "@/integrations/editor/CommentReviewController"
 import { ExtensionRegistryInfo } from "@/registry"
 import { Logger } from "@/shared/services/Logger"
@@ -11,25 +13,63 @@ import { DIFF_VIEW_URI_SCHEME } from "../VscodeDiffViewProvider"
 const CLINE_AVATAR_URL = "https://avatars.githubusercontent.com/u/184127137"
 
 /**
- * VS Code implementation of CommentReviewController.
- *
- * Uses VS Code's Comment API to create inline comment threads on files.
- * Comments appear in VS Code's Comments Panel and inline in editors.
+ * The message that hands the conversation of a comment thread over to the main chat
  */
-export class VscodeCommentReviewController extends CommentReviewController implements vscode.Disposable {
-	private commentController: vscode.CommentController
-	private threads: Map<string, vscode.CommentThread> = new Map()
-	/** Maps thread to its absolute file path (needed because virtual URIs don't contain the full path) */
-	private threadFilePaths: Map<vscode.CommentThread, string> = new Map()
-	private onReplyCallback?: OnReplyCallback
-	private disposables: vscode.Disposable[] = []
+function describeThreadForChat(thread: vscode.CommentThread, filePath: string): string {
+	const startLine = thread.range.start.line + 1 // Convert to 1-indexed for display
+	const endLine = thread.range.end.line + 1
 
-	/** The currently streaming comment thread */
-	private streamingThread: vscode.CommentThread | null = null
-	private streamingContent: string = ""
+	// Collect all comments from the thread
+	const conversation = thread.comments
+		.map((c) => {
+			const author = c.author.name === "You" ? "User" : c.author.name
+			const body = typeof c.body === "string" ? c.body : c.body.value
+			return `**${author}:** ${body}`
+		})
+		.join("\n\n")
+
+	// Format the context message
+	return `The following is a conversation from a code review comment on \`${filePath}\` (lines ${startLine}-${endLine}). The user would like to continue this discussion with you:
+
+---
+
+${conversation}
+
+---
+
+Please continue helping the user with their question about this code.`
+}
+
+/**
+ * The session the user last used, or undefined when no session exists yet
+ * (the text then goes to every subscriber).
+ */
+function lastActiveController(): Controller | undefined {
+	try {
+		return WebviewProvider.getLastActiveInstance().controller
+	} catch {
+		return undefined
+	}
+}
+
+/**
+ * What the review comments of every session share.
+ *
+ * VS Code allows one comment controller per id and one handler per command, so these exist once.
+ * The comment threads themselves belong to the session that created them: each session has its own
+ * VscodeCommentReviewController, and a reply or "add to chat" on a thread goes to the session that owns it.
+ */
+class VscodeCommentReviewHost implements vscode.Disposable {
+	readonly commentController: vscode.CommentController
+	/** One controller per session. The key is the session id; undefined is the session that has none (the sidebar). */
+	private readonly sessions = new Map<string | undefined, VscodeCommentReviewController>()
+	/** The session whose explanation each comment thread belongs to */
+	private readonly threadOwners = new Map<vscode.CommentThread, VscodeCommentReviewController>()
+	/** The session that set up an explanation most recently. It answers replies on threads no session created. */
+	private lastConfiguredSession?: VscodeCommentReviewController
+	private readonly disposables: vscode.Disposable[] = []
 
 	constructor() {
-		super()
 		// Create the comment controller
 		this.commentController = vscode.comments.createCommentController(
 			ExtensionRegistryInfo.commentController,
@@ -70,10 +110,125 @@ export class VscodeCommentReviewController extends CommentReviewController imple
 	}
 
 	/**
+	 * The controller that holds a session's comments, created on first use
+	 */
+	sessionFor(sessionId: string | undefined): VscodeCommentReviewController {
+		let session = this.sessions.get(sessionId)
+		if (!session) {
+			session = new VscodeCommentReviewController(this, sessionId)
+			this.sessions.set(sessionId, session)
+		}
+		return session
+	}
+
+	findSession(sessionId: string | undefined): VscodeCommentReviewController | undefined {
+		return this.sessions.get(sessionId)
+	}
+
+	/**
+	 * Stop routing to a session whose controller has been disposed
+	 */
+	forgetSession(session: VscodeCommentReviewController): void {
+		if (this.sessions.get(session.sessionId) === session) {
+			this.sessions.delete(session.sessionId)
+		}
+		if (this.lastConfiguredSession === session) {
+			this.lastConfiguredSession = undefined
+		}
+	}
+
+	claimThread(thread: vscode.CommentThread, session: VscodeCommentReviewController): void {
+		this.threadOwners.set(thread, session)
+	}
+
+	releaseThread(thread: vscode.CommentThread): void {
+		this.threadOwners.delete(thread)
+	}
+
+	noteConfigured(session: VscodeCommentReviewController): void {
+		this.lastConfiguredSession = session
+	}
+
+	/**
+	 * Handle a reply from the user: the session that created the thread answers it
+	 */
+	private async handleReply(reply: vscode.CommentReply): Promise<void> {
+		// The user can also start a thread of their own on any line; no session created that one
+		const session = this.threadOwners.get(reply.thread) ?? this.lastConfiguredSession
+		if (session) {
+			await session.handleReply(reply)
+			return
+		}
+		// Nothing can answer, so only show what the user wrote
+		const userComment: vscode.Comment = {
+			body: new vscode.MarkdownString(reply.text),
+			mode: vscode.CommentMode.Preview,
+			author: {
+				name: "You",
+			},
+		}
+		reply.thread.comments = [...reply.thread.comments, userComment]
+	}
+
+	/**
+	 * Handle adding the thread conversation to Cline's main chat
+	 */
+	private async handleAddToChat(thread: vscode.CommentThread): Promise<void> {
+		const owner = this.threadOwners.get(thread)
+		if (owner) {
+			await owner.handleAddToChat(thread)
+			return
+		}
+		// A thread no session created is not tied to one, so the text goes to the session the user last used
+		await sendAddToInputEvent(describeThreadForChat(thread, thread.uri.fsPath), lastActiveController())
+	}
+
+	dispose(): void {
+		for (const session of [...this.sessions.values()]) {
+			session.dispose()
+		}
+		this.commentController.dispose()
+		for (const disposable of this.disposables) {
+			disposable.dispose()
+		}
+	}
+}
+
+/**
+ * VS Code implementation of CommentReviewController.
+ *
+ * Uses VS Code's Comment API to create inline comment threads on files.
+ * Comments appear in VS Code's Comments Panel and inline in editors.
+ *
+ * There is one instance per session (the sidebar or an editor tab). It holds only that session's
+ * comment threads, streaming comment and reply handler, so two sessions explaining changes at the
+ * same time neither clear each other's comments nor write into each other's thread.
+ */
+export class VscodeCommentReviewController extends CommentReviewController implements vscode.Disposable {
+	private threads: Map<string, vscode.CommentThread> = new Map()
+	/** Maps thread to its absolute file path (needed because virtual URIs don't contain the full path) */
+	private threadFilePaths: Map<vscode.CommentThread, string> = new Map()
+	private onReplyCallback?: OnReplyCallback
+	private isDisposed = false
+
+	/** The currently streaming comment thread */
+	private streamingThread: vscode.CommentThread | null = null
+	private streamingContent: string = ""
+
+	constructor(
+		private readonly host: VscodeCommentReviewHost,
+		/** Session these comments belong to; undefined for the session that has no id (the sidebar) */
+		readonly sessionId?: string,
+	) {
+		super()
+	}
+
+	/**
 	 * Set the callback for handling user replies
 	 */
 	setOnReplyCallback(callback: OnReplyCallback): void {
 		this.onReplyCallback = callback
+		this.host.noteConfigured(this)
 	}
 
 	/**
@@ -92,6 +247,10 @@ export class VscodeCommentReviewController extends CommentReviewController imple
 	 * Add a review comment to a file
 	 */
 	addReviewComment(comment: ReviewComment): void {
+		// The session was closed while its explanation was still being generated
+		if (this.isDisposed) {
+			return
+		}
 		// Use virtual diff URI if relativePath and fileContent are provided
 		// This allows comments to attach to the diff view's virtual documents
 		let uri: vscode.Uri
@@ -118,7 +277,7 @@ export class VscodeCommentReviewController extends CommentReviewController imple
 		}
 
 		// Create the thread
-		const thread = this.commentController.createCommentThread(uri, range, [commentObj])
+		const thread = this.host.commentController.createCommentThread(uri, range, [commentObj])
 
 		// Configure thread
 		thread.canReply = true
@@ -129,6 +288,7 @@ export class VscodeCommentReviewController extends CommentReviewController imple
 		this.threads.set(threadKey, thread)
 		// Store absolute file path for reply handling (virtual URIs don't contain the full path)
 		this.threadFilePaths.set(thread, comment.filePath)
+		this.host.claimThread(thread, this)
 	}
 
 	/**
@@ -143,6 +303,10 @@ export class VscodeCommentReviewController extends CommentReviewController imple
 		fileContent?: string,
 		revealComment: boolean = false,
 	): void {
+		// The session was closed while its explanation was still being generated
+		if (this.isDisposed) {
+			return
+		}
 		// Use virtual diff URI if relativePath and fileContent are provided
 		let uri: vscode.Uri
 		if (relativePath && fileContent !== undefined) {
@@ -165,7 +329,7 @@ export class VscodeCommentReviewController extends CommentReviewController imple
 		}
 
 		// Create the thread
-		const thread = this.commentController.createCommentThread(uri, range, [commentObj])
+		const thread = this.host.commentController.createCommentThread(uri, range, [commentObj])
 		thread.canReply = true
 		thread.collapsibleState = vscode.CommentThreadCollapsibleState.Expanded
 
@@ -177,6 +341,7 @@ export class VscodeCommentReviewController extends CommentReviewController imple
 		const threadKey = this.getThreadKey(filePath, startLine, endLine)
 		this.threads.set(threadKey, thread)
 		this.threadFilePaths.set(thread, filePath)
+		this.host.claimThread(thread, this)
 
 		// Open the virtual document and scroll to show the comment in center (only if requested)
 		if (revealComment) {
@@ -266,24 +431,26 @@ export class VscodeCommentReviewController extends CommentReviewController imple
 	}
 
 	/**
-	 * Clear all review comments
+	 * Clear all review comments of this session
 	 */
 	clearAllComments(): void {
 		for (const thread of this.threads.values()) {
 			this.threadFilePaths.delete(thread)
+			this.host.releaseThread(thread)
 			thread.dispose()
 		}
 		this.threads.clear()
 	}
 
 	/**
-	 * Clear comments for a specific file
+	 * Clear this session's comments for a specific file
 	 */
 	clearCommentsForFile(filePath: string): void {
 		const keysToRemove: string[] = []
 		for (const [key, thread] of this.threads.entries()) {
 			if (key.startsWith(filePath + ":")) {
 				this.threadFilePaths.delete(thread)
+				this.host.releaseThread(thread)
 				thread.dispose()
 				keysToRemove.push(key)
 			}
@@ -294,16 +461,16 @@ export class VscodeCommentReviewController extends CommentReviewController imple
 	}
 
 	/**
-	 * Get the number of active comment threads
+	 * Get the number of active comment threads of this session
 	 */
 	getThreadCount(): number {
 		return this.threads.size
 	}
 
 	/**
-	 * Handle a reply from the user
+	 * Handle a reply from the user. Called for the threads of this session.
 	 */
-	private async handleReply(reply: vscode.CommentReply): Promise<void> {
+	async handleReply(reply: vscode.CommentReply): Promise<void> {
 		const thread = reply.thread
 		const replyText = reply.text
 
@@ -386,34 +553,30 @@ export class VscodeCommentReviewController extends CommentReviewController imple
 	}
 
 	/**
-	 * Handle adding the thread conversation to Cline's main chat
+	 * Handle adding the thread conversation to Cline's main chat. Called for the threads of this session.
 	 */
-	private async handleAddToChat(thread: vscode.CommentThread): Promise<void> {
+	async handleAddToChat(thread: vscode.CommentThread): Promise<void> {
 		const filePath = this.threadFilePaths.get(thread) || thread.uri.fsPath
-		const startLine = thread.range.start.line + 1 // Convert to 1-indexed for display
-		const endLine = thread.range.end.line + 1
+		// The conversation continues in the session the explanation was made for, which has its context
+		await sendAddToInputEvent(describeThreadForChat(thread, filePath), this.findChatController())
+	}
 
-		// Collect all comments from the thread
-		const conversation = thread.comments
-			.map((c) => {
-				const author = c.author.name === "You" ? "User" : c.author.name
-				const body = typeof c.body === "string" ? c.body : c.body.value
-				return `**${author}:** ${body}`
-			})
-			.join("\n\n")
-
-		// Format the context message
-		const contextMessage = `The following is a conversation from a code review comment on \`${filePath}\` (lines ${startLine}-${endLine}). The user would like to continue this discussion with you:
-
----
-
-${conversation}
-
----
-
-Please continue helping the user with their question about this code.`
-
-		await sendAddToInputEvent(contextMessage)
+	/**
+	 * The controller of this session, or of the session the user last used when this one is no longer open
+	 */
+	private findChatController(): Controller | undefined {
+		try {
+			const owner =
+				this.sessionId === undefined
+					? WebviewProvider.getInstance()
+					: WebviewProvider.getInstanceBySessionId(this.sessionId)
+			if (owner) {
+				return owner.controller
+			}
+		} catch {
+			// No primary session exists
+		}
+		return lastActiveController()
 	}
 
 	private getThreadKey(filePath: string, startLine: number, endLine: number): string {
@@ -447,34 +610,47 @@ Please continue helping the user with their question about this code.`
 		}
 	}
 
+	/**
+	 * Remove this session's comments and stop accepting new ones.
+	 * The comment controller and commands shared with other sessions stay in place.
+	 */
 	dispose(): void {
+		this.isDisposed = true
 		this.clearAllComments()
-		this.commentController.dispose()
-		for (const disposable of this.disposables) {
-			disposable.dispose()
-		}
+		this.streamingThread = null
+		this.streamingContent = ""
+		this.onReplyCallback = undefined
+		this.host.forgetSession(this)
 	}
 }
 
-// Singleton instance for the extension
-let instance: VscodeCommentReviewController | undefined
+// What every session's comments share, created with the first comment controller
+let host: VscodeCommentReviewHost | undefined
 
 /**
- * Get or create the VscodeCommentReviewController singleton
+ * Get or create the VscodeCommentReviewController of a session
+ * @param sessionId The session the comments are for; omit for the session that has no id (the sidebar)
  */
-export function getVscodeCommentReviewController(): VscodeCommentReviewController {
-	if (!instance) {
-		instance = new VscodeCommentReviewController()
+export function getVscodeCommentReviewController(sessionId?: string): VscodeCommentReviewController {
+	if (!host) {
+		host = new VscodeCommentReviewHost()
 	}
-	return instance
+	return host.sessionFor(sessionId)
 }
 
 /**
- * Dispose the VscodeCommentReviewController singleton
+ * Remove the comments of a session that has been closed
+ */
+export function releaseVscodeCommentReviewSession(sessionId?: string): void {
+	host?.findSession(sessionId)?.dispose()
+}
+
+/**
+ * Dispose the comment controllers of every session and what they share
  */
 export function disposeVscodeCommentReviewController(): void {
-	if (instance) {
-		instance.dispose()
-		instance = undefined
+	if (host) {
+		host.dispose()
+		host = undefined
 	}
 }

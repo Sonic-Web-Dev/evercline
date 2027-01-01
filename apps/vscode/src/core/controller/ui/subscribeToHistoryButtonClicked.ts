@@ -1,10 +1,10 @@
 import { Empty, EmptyRequest } from "@shared/proto/cline/common"
-import { Logger } from "@/shared/services/Logger"
 import { getRequestRegistry, StreamingResponseHandler } from "../grpc-handler"
 import { Controller } from "../index"
+import { SessionSubscriptions } from "../session-subscriptions"
 
-// Keep track of active history button clicked subscriptions
-const activeHistoryButtonClickedSubscriptions = new Set<StreamingResponseHandler<Empty>>()
+// Keep track of active history button clicked subscriptions, grouped by the session that opened them
+const activeHistoryButtonClickedSubscriptions = new SessionSubscriptions<Empty>("history button clicked")
 
 /**
  * Subscribe to history button clicked events
@@ -14,18 +14,13 @@ const activeHistoryButtonClickedSubscriptions = new Set<StreamingResponseHandler
  * @param requestId The ID of the request (passed by the gRPC handler)
  */
 export async function subscribeToHistoryButtonClicked(
-	_controller: Controller,
+	controller: Controller,
 	_request: EmptyRequest,
 	responseStream: StreamingResponseHandler<Empty>,
 	requestId?: string,
 ): Promise<void> {
-	// Add this subscription to the active subscriptions
-	activeHistoryButtonClickedSubscriptions.add(responseStream)
-
-	// Register cleanup when the connection is closed
-	const cleanup = () => {
-		activeHistoryButtonClickedSubscriptions.delete(responseStream)
-	}
+	// Add this subscription to the active subscriptions; cleanup runs when the connection is closed
+	const cleanup = activeHistoryButtonClickedSubscriptions.add(controller, responseStream)
 
 	// Register the cleanup function with the request registry if we have a requestId
 	if (requestId) {
@@ -34,23 +29,16 @@ export async function subscribeToHistoryButtonClicked(
 }
 
 /**
- * Send a history button clicked event to all active subscribers
+ * Remove every history button clicked subscription held by a controller (called when its session is disposed)
  */
-export async function sendHistoryButtonClickedEvent(): Promise<void> {
-	// Send the event to all active subscribers
-	const promises = Array.from(activeHistoryButtonClickedSubscriptions).map(async (responseStream) => {
-		try {
-			const event = Empty.create({})
-			await responseStream(
-				event,
-				false, // Not the last message
-			)
-		} catch (error) {
-			Logger.error("Error sending history button clicked event:", error)
-			// Remove the subscription if there was an error
-			activeHistoryButtonClickedSubscriptions.delete(responseStream)
-		}
-	})
+export function removeHistoryButtonClickedSubscriptions(controller: Controller): void {
+	activeHistoryButtonClickedSubscriptions.removeController(controller)
+}
 
-	await Promise.all(promises)
+/**
+ * Send a history button clicked event to a session's subscribers
+ * @param controller The session whose webview should show the history view; omit to send to every session
+ */
+export async function sendHistoryButtonClickedEvent(controller?: Controller): Promise<void> {
+	await activeHistoryButtonClickedSubscriptions.send(Empty.create({}), controller)
 }

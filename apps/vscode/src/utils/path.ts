@@ -130,7 +130,16 @@ export async function getWorkspacePath(defaultCwd = ""): Promise<string> {
 	return await getCwd(defaultCwd)
 }
 
-export async function isLocatedInWorkspace(pathToCheck = ""): Promise<boolean> {
+// `cwd` is the working directory of the task or session asking. A path inside it counts as inside the
+// workspace, even when that directory is not one of the window's workspace folders.
+export async function isLocatedInWorkspace(pathToCheck = "", cwd?: string): Promise<boolean> {
+	if (cwd) {
+		const resolvedInCwdResult = workspaceResolver.resolveWorkspacePath(cwd, pathToCheck, "Utils.path.isLocatedInWorkspace")
+		const resolvedInCwd = typeof resolvedInCwdResult === "string" ? resolvedInCwdResult : resolvedInCwdResult.absolutePath
+		if (isLocatedInPath(cwd, resolvedInCwd)) {
+			return true
+		}
+	}
 	const workspacePaths = (await HostProvider.workspace.getWorkspacePaths({})).paths
 	for (const workspacePath of workspacePaths) {
 		const resolvedPathResult = workspaceResolver.resolveWorkspacePath(

@@ -54,6 +54,15 @@ declare global {
 // Initialize the vscode API if available
 const vsCodeApi = typeof acquireVsCodeApi === "function" ? acquireVsCodeApi() : null
 
+/**
+ * Saves a value as this webview's state. VS Code keeps it for as long as the webview's editor tab
+ * exists and hands it back to the extension when the tab is restored after a window reload.
+ * Does nothing on hosts without the VS Code webview API.
+ */
+export function saveWebviewState(state: unknown): void {
+	vsCodeApi?.setState(state)
+}
+
 // Implementations for post message handling
 const postMessageStrategies: Record<string, PostMessageFunction> = {
 	vscode: (message: any) => {

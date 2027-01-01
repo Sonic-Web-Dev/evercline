@@ -283,4 +283,8 @@ service UiService {
 
   // Opens the Cline walkthrough
   rpc openWalkthrough(EmptyRequest) returns (Empty);
+
+  // Tells the extension that the user focused this webview, so that commands that act on
+  // "the current session" go to it. The host only reports when the sidebar becomes visible.
+  rpc onDidFocusWebview(EmptyRequest) returns (Empty);
 }

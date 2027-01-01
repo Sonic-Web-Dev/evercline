@@ -236,17 +236,20 @@ export class OcaAuthService {
 		}
 	}
 
+	/**
+	 * @param controller The session subscribing, so its webview is refreshed on auth changes.
+	 * Defaults to the controller this service was initialized with.
+	 */
 	async subscribeToAuthStatusUpdate(
 		_request: EmptyRequest,
 		responseStream: StreamingResponseHandler<OcaAuthState>,
 		requestId?: string,
+		controller?: Controller,
 	): Promise<void> {
 		Logger.log("Subscribing to authStatusUpdate")
-		const ctrl = this.requireController()
-		if (!this._ocaAuthState) {
-			this._ocaAuthState = await this.requireProvider().getExistingAuthState(ctrl)
-			this._authenticated = !!this._ocaAuthState
-		}
+		const ctrl = controller ?? this.requireController()
+		// Register before anything is awaited. A session that is closed during the wait below cancels
+		// the requests registered for it; one registered afterwards would stay open with no session.
 		const entry = { controller: ctrl, responseStream }
 		this._activeAuthStatusUpdateSubscriptions.add(entry)
 		const cleanup = () => {
@@ -254,6 +257,23 @@ export class OcaAuthService {
 		}
 		if (requestId) {
 			getRequestRegistry().registerRequest(requestId, cleanup, { type: "authStatusUpdate_subscription" }, responseStream)
+		}
+		if (!this._ocaAuthState) {
+			try {
+				this._ocaAuthState = await this.requireProvider().getExistingAuthState(ctrl)
+				this._authenticated = !!this._ocaAuthState
+			} catch (error) {
+				// The subscription never started, so it is not left registered
+				cleanup()
+				if (requestId) {
+					getRequestRegistry().cancelRequest(requestId)
+				}
+				throw error
+			}
+		}
+		// The session was closed while the auth state was being read
+		if (!this._activeAuthStatusUpdateSubscriptions.has(entry)) {
+			return
 		}
 		try {
 			await this.sendAuthStatusUpdate()

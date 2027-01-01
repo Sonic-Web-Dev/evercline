@@ -99,7 +99,8 @@ export async function updateSettingsCli(controller: Controller, request: UpdateS
 
 			if (mode !== undefined) {
 				const converted = convertPlanActMode(mode)
-				controller.stateManager.setGlobalState("mode", converted)
+				// An editor tab keeps its own mode; other controllers write global state
+				controller.stateManager.setScopedSetting("mode", converted)
 			}
 
 			if (customPrompt === "compact") {

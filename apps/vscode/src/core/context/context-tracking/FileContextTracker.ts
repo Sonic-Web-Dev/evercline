@@ -25,15 +25,25 @@ This is used when restoring a task (non-git "checkpoint" restore), and mid-task.
 export class FileContextTracker {
 	private controller: Controller
 	readonly taskId: string
+	// Directory that tracked file paths are relative to. Unset means the first workspace folder.
+	private readonly cwd?: string
 
 	// File tracking and watching
 	private fileWatchers = new Map<string, FSWatcher>()
 	private recentlyModifiedFiles = new Set<string>()
 	private recentlyEditedByCline = new Set<string>()
 
-	constructor(controller: Controller, taskId: string) {
+	constructor(controller: Controller, taskId: string, cwd?: string) {
 		this.controller = controller
 		this.taskId = taskId
+		this.cwd = cwd || undefined
+	}
+
+	/**
+	 * The task's working directory when it was given one, otherwise the first workspace folder.
+	 */
+	private async resolveCwd(): Promise<string> {
+		return this.cwd || (await getCwd())
 	}
 
 	/**
@@ -45,7 +55,7 @@ export class FileContextTracker {
 			return
 		}
 
-		const cwd = await getCwd()
+		const cwd = await this.resolveCwd()
 		if (!cwd) {
 			Logger.info("No workspace folder available - cannot determine current working directory")
 			return
@@ -84,7 +94,7 @@ export class FileContextTracker {
 	 */
 	async trackFileContext(filePath: string, operation: "read_tool" | "user_edited" | "cline_edited" | "file_mentioned") {
 		try {
-			const cwd = await getCwd()
+			const cwd = await this.resolveCwd()
 			if (!cwd) {
 				Logger.info("No workspace folder available - cannot determine current working directory")
 				return

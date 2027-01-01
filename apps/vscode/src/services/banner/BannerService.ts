@@ -58,6 +58,9 @@ export class BannerService {
 
 	private readonly validActionTypes: Set<string>
 
+	// Sessions (editor tabs) to refresh when banners change, besides the controller that owns this service
+	private readonly additionalSessions = new Set<Controller>()
+
 	private constructor(
 		private readonly controller: Controller,
 		private readonly hostInfo: HostInfo,
@@ -83,6 +86,17 @@ export class BannerService {
 			throw new Error("BannerService not initialized. Call BannerService.initialize(controller) first.")
 		}
 		return BannerService.instance
+	}
+
+	/**
+	 * Register another session whose webview should be refreshed when banners change.
+	 * @returns Function that removes the session
+	 */
+	public addSession(controller: Controller): () => void {
+		this.additionalSessions.add(controller)
+		return () => {
+			this.additionalSessions.delete(controller)
+		}
 	}
 
 	public static reset(): void {
@@ -149,11 +163,16 @@ export class BannerService {
 		})
 	}
 
-	public getActiveBanners(): BannerCardData[] {
+	/**
+	 * @param stateManager State of the session that reads the banners. Its provider and mode decide
+	 * which provider-targeted banners it gets. Defaults to the shared state.
+	 */
+	public getActiveBanners(stateManager: StateManager = StateManager.get()): BannerCardData[] {
 		this.ensureFreshCache()
 
 		const activeBanners = this.cachedBanners
 			.filter((b) => b.placement !== "welcome")
+			.filter((b) => this.matchesProviderRule(b, stateManager))
 			.filter((b) => !this.isBannerDismissed(b.id))
 			.map((b) => this.toBannerCardData(b))
 			.filter((b): b is BannerCardData => b !== null)
@@ -166,8 +185,9 @@ export class BannerService {
 	 * These are version-targeted banners fetched from the backend.
 	 * Gated by REMOTE_WELCOME_BANNERS feature flag — when off, returns empty
 	 * so the webview falls back to hardcoded welcome items.
+	 * @param stateManager State of the session that reads the banners. Defaults to the shared state.
 	 */
-	public getWelcomeBanners(): BannerCardData[] | undefined {
+	public getWelcomeBanners(stateManager: StateManager = StateManager.get()): BannerCardData[] | undefined {
 		const isLocal = process.env.IS_DEV === "true" || process.env.CLINE_ENVIRONMENT === "local"
 		const flagEnabled = isLocal || featureFlagsService.getBooleanFlagEnabled(FeatureFlag.REMOTE_WELCOME_BANNERS)
 
@@ -178,7 +198,9 @@ export class BannerService {
 
 		this.ensureFreshCache()
 
-		const welcomeCandidates = this.cachedBanners.filter((b) => b.placement === "welcome")
+		const welcomeCandidates = this.cachedBanners
+			.filter((b) => b.placement === "welcome")
+			.filter((b) => this.matchesProviderRule(b, stateManager))
 
 		const welcomeBanners = welcomeCandidates
 			.filter((b) => bypassDismissals || !this.isBannerDismissed(b.id))
@@ -328,20 +350,19 @@ export class BannerService {
 				)}`,
 			)
 
-			const banners = data.data.items.filter((b) => this.matchesProviderRule(b))
+			// Cached unfiltered: sessions can use different providers, so each one applies the
+			// provider rules when it reads the list
+			const banners = data.data.items
 			this.cachedBanners = banners
 			this.lastFetchTime = Date.now()
 			this.consecutiveFailures = 0
 
-			Logger.log(
-				`[BannerService] After provider filter: ${banners.length} banners: ${JSON.stringify(
-					banners.map((b) => ({ id: b.id, placement: b.placement })),
-				)}`,
-			)
-
-			this.controller.postStateToWebview().catch((error) => {
-				Logger.error("Failed to post state to webview after fetching banners:", error)
-			})
+			// Banners are shared, so every session's webview gets the new list
+			for (const controller of [this.controller, ...this.additionalSessions]) {
+				controller.postStateToWebview().catch((error) => {
+					Logger.error("Failed to post state to webview after fetching banners:", error)
+				})
+			}
 
 			Logger.log(`[BannerService] Fetched ${banners.length} banner(s) at ${new Date(this.lastFetchTime).toISOString()}`)
 			return banners
@@ -421,13 +442,13 @@ export class BannerService {
 		return "unknown"
 	}
 
-	private matchesProviderRule(banner: Banner): boolean {
+	private matchesProviderRule(banner: Banner, stateManager: StateManager): boolean {
 		try {
 			const rules: BannerRules = JSON.parse(banner.rulesJson || "{}")
 			if (!rules?.providers?.length) return true
 
-			const config = StateManager.get().getApiConfiguration()
-			const mode = StateManager.get().getGlobalSettingsKey("mode")
+			const config = stateManager.getApiConfiguration()
+			const mode = stateManager.getGlobalSettingsKey("mode")
 			const provider = mode === "plan" ? config?.planModeApiProvider : config?.actModeApiProvider
 
 			return rules.providers.some((ruleProvider) => {

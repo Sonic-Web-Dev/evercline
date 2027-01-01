@@ -7,6 +7,7 @@ import { ExtensionRegistryInfo } from "@/registry"
 import type { ExtensionMessage } from "@/shared/ExtensionMessage"
 import { Logger } from "@/shared/services/Logger"
 import { WebviewMessage } from "@/shared/WebviewMessage"
+import { releaseVscodeCommentReviewSession } from "./review/VscodeCommentReviewController"
 
 /*
 https://github.com/microsoft/vscode-webview-ui-toolkit-samples/blob/main/default/weather-webview/src/providers/WeatherViewProvider.ts
@@ -18,30 +19,50 @@ export class VscodeWebviewProvider extends WebviewProvider implements vscode.Web
 	// views based on their id, and updating the id would break existing instances of the extension.
 	public static readonly SIDEBAR_ID = ExtensionRegistryInfo.views.Sidebar
 
-	private webview?: vscode.WebviewView
+	// A provider is hosted either in the sidebar view or in an editor tab (panel), never both
+	private view?: vscode.WebviewView
+	private panel?: vscode.WebviewPanel
 	private disposables: vscode.Disposable[] = []
+	private isDisposed = false
+
+	/** The webview of whichever host (sidebar view or editor tab) this provider is attached to */
+	private get hostWebview(): vscode.Webview | undefined {
+		return this.view?.webview ?? this.panel?.webview
+	}
 
 	override getWebviewUrl(path: string) {
-		if (!this.webview) {
+		const webview = this.hostWebview
+		if (!webview) {
 			throw new Error("Webview not initialized")
 		}
-		const uri = this.webview.webview.asWebviewUri(vscode.Uri.file(path))
+		const uri = webview.asWebviewUri(vscode.Uri.file(path))
 		return uri.toString()
 	}
 
 	override getCspSource() {
-		if (!this.webview) {
+		const webview = this.hostWebview
+		if (!webview) {
 			throw new Error("Webview not initialized")
 		}
-		return this.webview.webview.cspSource
+		return webview.cspSource
 	}
 
 	override isVisible() {
-		return this.webview?.visible || false
+		return this.view?.visible || this.panel?.visible || false
 	}
 
+	/**
+	 * The sidebar view this provider is attached to, or undefined when it is hosted in an editor tab.
+	 */
 	public getWebview(): vscode.WebviewView | undefined {
-		return this.webview
+		return this.view
+	}
+
+	/**
+	 * The editor tab this provider is attached to, or undefined when it is hosted in the sidebar.
+	 */
+	public getPanel(): vscode.WebviewPanel | undefined {
+		return this.panel
 	}
 
 	/**
@@ -51,22 +72,8 @@ export class VscodeWebviewProvider extends WebviewProvider implements vscode.Web
 	 * @returns A promise that resolves when the webview has been fully initialized
 	 */
 	public async resolveWebviewView(webviewView: vscode.WebviewView): Promise<void> {
-		this.webview = webviewView
-
-		webviewView.webview.options = {
-			// Allow scripts in the webview
-			enableScripts: true,
-			localResourceRoots: [vscode.Uri.file(HostProvider.get().extensionFsPath)],
-		}
-
-		webviewView.webview.html =
-			this.context.extensionMode === vscode.ExtensionMode.Development
-				? await this.getHMRHtmlContent()
-				: this.getHtmlContent()
-
-		// Sets up an event listener to listen for messages passed from the webview view context
-		// and executes code based on the message that is received
-		this.setWebviewMessageListener(webviewView.webview)
+		this.view = webviewView
+		await this.initializeWebview(webviewView.webview)
 
 		// Logs show up in bottom panel > Debug Console
 		//Logger.log("registering listener")
@@ -74,14 +81,14 @@ export class VscodeWebviewProvider extends WebviewProvider implements vscode.Web
 		// Listen for when the sidebar becomes visible
 		// https://github.com/microsoft/vscode-discussions/discussions/840
 
-		// onDidChangeVisibility is only available on the sidebar webview
-		// Otherwise WebviewView and WebviewPanel have all the same properties except for this visibility listener
-		// WebviewPanel is not currently used in the extension
+		// onDidChangeVisibility is only available on the sidebar webview.
+		// Editor tabs report visibility through onDidChangeViewState (see resolveWebviewPanel).
 		webviewView.onDidChangeVisibility(
 			async () => {
-				if (this.webview?.visible) {
+				if (this.view?.visible) {
+					this.markActive()
 					// View becoming visible should not steal editor focus.
-					await sendShowWebviewEvent(true)
+					await sendShowWebviewEvent(true, this.controller)
 				}
 			},
 			null,
@@ -98,6 +105,77 @@ export class VscodeWebviewProvider extends WebviewProvider implements vscode.Web
 			this.disposables,
 		)
 
+		// if the extension is starting a new session, clear previous task state
+		this.controller.clearTask()
+
+		Logger.log("[VscodeWebviewProvider] Webview view resolved")
+
+		// Title setting logic removed to allow VSCode to use the container title primarily.
+	}
+
+	/**
+	 * Attaches this provider to an editor tab and sets up its webview.
+	 *
+	 * @param panel - The editor tab (webview panel) that hosts this session
+	 * @returns A promise that resolves when the webview has been fully initialized
+	 */
+	public async resolveWebviewPanel(panel: vscode.WebviewPanel): Promise<void> {
+		this.panel = panel
+		await this.initializeWebview(panel.webview)
+
+		// A tab that was just opened or restored is the session the user is looking at
+		if (panel.active) {
+			this.markActive()
+		}
+
+		let wasVisible = panel.visible
+		panel.onDidChangeViewState(
+			async () => {
+				if (panel.active) {
+					this.markActive()
+				}
+				const becameVisible = panel.visible && !wasVisible
+				wasVisible = panel.visible
+				if (becameVisible) {
+					// Tab becoming visible should not steal editor focus.
+					await sendShowWebviewEvent(true, this.controller)
+				}
+			},
+			null,
+			this.disposables,
+		)
+
+		// Closing the tab ends its session
+		panel.onDidDispose(
+			async () => {
+				await this.dispose()
+			},
+			null,
+			this.disposables,
+		)
+
+		Logger.log(`[VscodeWebviewProvider] Webview panel resolved for session ${this.sessionId}`)
+	}
+
+	/**
+	 * Setup shared by the sidebar view and editor tabs: options, HTML, message and configuration listeners.
+	 */
+	private async initializeWebview(webview: vscode.Webview): Promise<void> {
+		webview.options = {
+			// Allow scripts in the webview
+			enableScripts: true,
+			localResourceRoots: [vscode.Uri.file(HostProvider.get().extensionFsPath)],
+		}
+
+		webview.html =
+			this.context.extensionMode === vscode.ExtensionMode.Development
+				? await this.getHMRHtmlContent()
+				: this.getHtmlContent()
+
+		// Sets up an event listener to listen for messages passed from the webview context
+		// and executes code based on the message that is received
+		this.setWebviewMessageListener(webview)
+
 		// Listen for configuration changes
 		vscode.workspace.onDidChangeConfiguration(
 			async (e) => {
@@ -109,13 +187,6 @@ export class VscodeWebviewProvider extends WebviewProvider implements vscode.Web
 			null,
 			this.disposables,
 		)
-
-		// if the extension is starting a new session, clear previous task state
-		this.controller.clearTask()
-
-		Logger.log("[VscodeWebviewProvider] Webview view resolved")
-
-		// Title setting logic removed to allow VSCode to use the container title primarily.
 	}
 
 	/**
@@ -187,16 +258,32 @@ export class VscodeWebviewProvider extends WebviewProvider implements vscode.Web
 	 * @returns A thenable that resolves to a boolean indicating success, or undefined if the webview is not available
 	 */
 	private async postMessageToWebview(message: ExtensionMessage): Promise<boolean | undefined> {
-		return this.webview?.webview.postMessage(message)
+		return this.hostWebview?.postMessage(message)
 	}
 
 	override async dispose() {
-		// WebviewView doesn't have a dispose method, it's managed by VSCode
+		// Closing a tab and extension teardown can both reach here for the same session
+		if (this.isDisposed) {
+			return
+		}
+		this.isDisposed = true
+
+		// WebviewView doesn't have a dispose method, it's managed by VSCode.
+		// An editor tab is left alone too: VS Code closes it, or keeps it for restore on window reload.
 		// We just need to clean up our disposables
 		while (this.disposables.length) {
 			const x = this.disposables.pop()
 			if (x) {
 				x.dispose()
+			}
+		}
+		// The review comments of an editor tab belong to its session. Once the tab is gone no session
+		// would ever clear them, so they are removed with it. The sidebar's comments are left in place.
+		if (this.kind === "tab") {
+			try {
+				releaseVscodeCommentReviewSession(this.sessionId)
+			} catch (error) {
+				Logger.error(`[VscodeWebviewProvider] Failed to remove the review comments of session ${this.sessionId}:`, error)
 			}
 		}
 		super.dispose()

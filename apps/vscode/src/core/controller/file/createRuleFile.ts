@@ -8,6 +8,7 @@ import { ShowMessageType } from "@/shared/proto/host/window"
 import { Logger } from "@/shared/services/Logger"
 import { getCwd, getDesktopDir } from "@/utils/path"
 import { Controller } from ".."
+import { getSessionCwd } from "../session-cwd"
 import { openFile } from "./openFile"
 
 /**
@@ -33,7 +34,8 @@ export async function createRuleFile(controller: Controller, request: RuleFileRe
 		throw new Error("Missing or invalid parameters")
 	}
 
-	const cwd = await getCwd(getDesktopDir())
+	// A session with its own working directory creates workspace rules in that directory
+	const cwd = getSessionCwd(controller) || (await getCwd(getDesktopDir()))
 	const { filePath, fileExists } = await createRuleFileImpl(request.isGlobal, request.filename, cwd, request.type)
 
 	if (!filePath) {

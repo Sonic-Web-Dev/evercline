@@ -5,9 +5,10 @@ import { ExtensionState } from "@/shared/ExtensionMessage"
 import { Logger } from "@/shared/services/Logger"
 import { getRequestRegistry, StreamingResponseHandler } from "../grpc-handler"
 import { Controller } from "../index"
+import { SessionSubscriptions } from "../session-subscriptions"
 
-// Keep track of active state subscriptions
-const activeStateSubscriptions = new Set<StreamingResponseHandler<State>>()
+// Keep track of active state subscriptions, grouped by the session that opened them
+const activeStateSubscriptions = new SessionSubscriptions<State>("state")
 
 /**
  * Subscribe to state updates
@@ -22,13 +23,8 @@ export async function subscribeToState(
 	responseStream: StreamingResponseHandler<State>,
 	requestId?: string,
 ): Promise<void> {
-	// Add this subscription to the active subscriptions
-	activeStateSubscriptions.add(responseStream)
-
-	// Register cleanup when the connection is closed
-	const cleanup = () => {
-		activeStateSubscriptions.delete(responseStream)
-	}
+	// Add this subscription to the active subscriptions; cleanup runs when the connection is closed
+	const cleanup = activeStateSubscriptions.add(controller, responseStream)
 
 	// Register the cleanup function with the request registry if we have a requestId
 	if (requestId) {
@@ -50,15 +46,23 @@ export async function subscribeToState(
 		)
 	} catch (error) {
 		Logger.error("Error sending initial state:", error)
-		activeStateSubscriptions.delete(responseStream)
+		cleanup()
 	}
 }
 
 /**
- * Send a state update to all active subscribers
- * @param state The state to send
+ * Remove every state subscription held by a controller (called when its session is disposed)
  */
-export async function sendStateUpdate(state: ExtensionState): Promise<void> {
+export function removeStateSubscriptions(controller: Controller): void {
+	activeStateSubscriptions.removeController(controller)
+}
+
+/**
+ * Send a state update to a session's subscribers
+ * @param state The state to send
+ * @param controller The session whose webview should receive the state; omit to send to every session
+ */
+export async function sendStateUpdate(state: ExtensionState, controller?: Controller): Promise<void> {
 	let stateJson: string
 	try {
 		stateJson = JSON.stringify(state)
@@ -69,21 +73,7 @@ export async function sendStateUpdate(state: ExtensionState): Promise<void> {
 
 	recordStateSizeTelemetry(Buffer.byteLength(stateJson, "utf8"))
 
-	const promises = Array.from(activeStateSubscriptions).map(async (responseStream) => {
-		try {
-			await responseStream(
-				{
-					stateJson,
-				},
-				false, // Not the last message
-			)
-		} catch (error) {
-			Logger.error("Error sending state update:", error)
-			activeStateSubscriptions.delete(responseStream)
-		}
-	})
-
-	await Promise.all(promises)
+	await activeStateSubscriptions.send({ stateJson }, controller)
 }
 
 function recordStateSizeTelemetry(sizeBytes: number): void {

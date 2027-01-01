@@ -26,14 +26,16 @@ export function getNewDiagnostics(oldDiagnostics: FileDiagnostics[], newDiagnost
 }
 
 // will return empty string if no problems with the given severity are found
+// File paths are shown relative to `cwd`, or to the first workspace folder when it is not given.
 export async function diagnosticsToProblemsString(
 	diagnostics: FileDiagnostics[],
 	severities?: DiagnosticSeverity[],
+	cwd?: string,
 ): Promise<string> {
 	const results = []
 	for (const fileDiagnostics of diagnostics) {
 		const problems = fileDiagnostics.diagnostics.filter((d) => !severities || severities.includes(d.severity))
-		const problemString = await singleFileDiagnosticsToProblemsString(fileDiagnostics.filePath, problems)
+		const problemString = await singleFileDiagnosticsToProblemsString(fileDiagnostics.filePath, problems, cwd)
 		if (problemString) {
 			results.push(problemString)
 		}
@@ -41,12 +43,16 @@ export async function diagnosticsToProblemsString(
 	return results.join("\n\n")
 }
 
-export async function singleFileDiagnosticsToProblemsString(filePath: string, diagnostics: Diagnostic[]): Promise<string> {
+export async function singleFileDiagnosticsToProblemsString(
+	filePath: string,
+	diagnostics: Diagnostic[],
+	cwd?: string,
+): Promise<string> {
 	if (!diagnostics.length) {
 		return ""
 	}
-	const cwd = await getCwd()
-	const relPath = path.relative(cwd, filePath).toPosix()
+	const baseDir = cwd || (await getCwd())
+	const relPath = path.relative(baseDir, filePath).toPosix()
 	let result = `${relPath}`
 
 	for (const diagnostic of diagnostics) {

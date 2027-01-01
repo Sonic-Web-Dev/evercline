@@ -5,6 +5,7 @@ import { CommandContext, Empty } from "@/shared/proto/index.cline"
 import { ShowMessageType } from "@/shared/proto/index.host"
 import { Logger } from "@/shared/services/Logger"
 import { Controller } from "../index"
+import { getSessionCwd } from "../session-cwd"
 
 export async function improveWithCline(
 	controller: Controller,
@@ -23,7 +24,8 @@ export async function improveWithCline(
 	const task = controller.task
 	const identity = task?.getPendingAskIdentity()
 	const filePath = request.filePath || ""
-	const fileMention = await getFileMentionFromPath(filePath)
+	// A session with its own working directory writes paths relative to that directory
+	const fileMention = await getFileMentionFromPath(filePath, getSessionCwd(controller))
 	const hasSelectedText = request.selectedText?.trim()
 
 	// Build prompt

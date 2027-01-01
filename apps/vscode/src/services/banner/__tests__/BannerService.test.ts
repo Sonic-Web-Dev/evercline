@@ -461,6 +461,166 @@ describe("BannerService", () => {
 		})
 	})
 
+	describe("Provider rules per session", () => {
+		// State of a session (an editor tab) that has its own provider and mode
+		function sessionState(apiConfiguration: Record<string, unknown>, mode: string): StateManager {
+			return {
+				getApiConfiguration: () => apiConfiguration,
+				getGlobalSettingsKey: (key: string) => (key === "mode" ? mode : undefined),
+			} as unknown as StateManager
+		}
+
+		function providerBanner(id: string, placement: "top" | "welcome", providers?: string[]) {
+			return {
+				id,
+				titleMd: id,
+				bodyMd: "Test",
+				severity: "info" as const,
+				placement,
+				rulesJson: providers ? JSON.stringify({ providers } as BannerRules) : "{}",
+			}
+		}
+
+		const ids = (banners: Array<{ id: string }> | undefined) => (banners ?? []).map((b) => b.id)
+
+		it("gives each session the banners for its own provider", async () => {
+			mockStateManagerConfig.apiConfiguration = { actModeApiProvider: "anthropic" }
+			mockStateManagerConfig.mode = "act"
+			const tabState = sessionState({ actModeApiProvider: "openai" }, "act")
+
+			mockFetch.resolves(
+				createSuccessResponse({
+					data: {
+						items: [
+							providerBanner("bnr_openai", "top", ["openai"]),
+							providerBanner("bnr_anthropic", "top", ["anthropic"]),
+							providerBanner("bnr_everyone", "top"),
+						],
+					},
+				}),
+			)
+
+			await mockFetchForTesting(mockFetch, async () => {
+				const bannerService = BannerService.initialize(mockController)
+				bannerService.getActiveBanners()
+				await new Promise((resolve) => setTimeout(resolve, 10))
+
+				expect(ids(bannerService.getActiveBanners())).to.deep.equal(["bnr_anthropic", "bnr_everyone"])
+				expect(ids(bannerService.getActiveBanners(tabState))).to.deep.equal(["bnr_openai", "bnr_everyone"])
+				expect(mockFetch.callCount).to.equal(1)
+			})
+		})
+
+		it("uses the session's mode to pick the provider", async () => {
+			mockStateManagerConfig.apiConfiguration = { actModeApiProvider: "anthropic", planModeApiProvider: "openai" }
+			mockStateManagerConfig.mode = "act"
+			const tabState = sessionState({ actModeApiProvider: "anthropic", planModeApiProvider: "openai" }, "plan")
+
+			mockFetch.resolves(
+				createSuccessResponse({
+					data: {
+						items: [
+							providerBanner("bnr_openai", "top", ["openai"]),
+							providerBanner("bnr_anthropic", "top", ["anthropic"]),
+						],
+					},
+				}),
+			)
+
+			await mockFetchForTesting(mockFetch, async () => {
+				const bannerService = BannerService.initialize(mockController)
+				bannerService.getActiveBanners()
+				await new Promise((resolve) => setTimeout(resolve, 10))
+
+				expect(ids(bannerService.getActiveBanners())).to.deep.equal(["bnr_anthropic"])
+				expect(ids(bannerService.getActiveBanners(tabState))).to.deep.equal(["bnr_openai"])
+			})
+		})
+
+		it("follows a provider change without fetching again", async () => {
+			mockStateManagerConfig.apiConfiguration = { actModeApiProvider: "anthropic" }
+			mockStateManagerConfig.mode = "act"
+
+			mockFetch.resolves(
+				createSuccessResponse({
+					data: {
+						items: [
+							providerBanner("bnr_openai", "top", ["openai"]),
+							providerBanner("bnr_anthropic", "top", ["anthropic"]),
+						],
+					},
+				}),
+			)
+
+			await mockFetchForTesting(mockFetch, async () => {
+				const bannerService = BannerService.initialize(mockController)
+				bannerService.getActiveBanners()
+				await new Promise((resolve) => setTimeout(resolve, 10))
+				expect(ids(bannerService.getActiveBanners())).to.deep.equal(["bnr_anthropic"])
+
+				mockStateManagerConfig.apiConfiguration = { actModeApiProvider: "openai" }
+
+				expect(ids(bannerService.getActiveBanners())).to.deep.equal(["bnr_openai"])
+				expect(mockFetch.callCount).to.equal(1)
+			})
+		})
+
+		it("gives each session the welcome banners for its own provider", async () => {
+			mockStateManagerConfig.apiConfiguration = { actModeApiProvider: "anthropic" }
+			mockStateManagerConfig.mode = "act"
+			const tabState = sessionState({ actModeApiProvider: "openai" }, "act")
+
+			mockFetch.resolves(
+				createSuccessResponse({
+					data: {
+						items: [
+							providerBanner("bnr_welcome_openai", "welcome", ["openai"]),
+							providerBanner("bnr_welcome_anthropic", "welcome", ["anthropic"]),
+							providerBanner("bnr_welcome_everyone", "welcome"),
+							providerBanner("bnr_top_openai", "top", ["openai"]),
+						],
+					},
+				}),
+			)
+
+			await mockFetchForTesting(mockFetch, async () => {
+				const bannerService = BannerService.initialize(mockController)
+				bannerService.getWelcomeBanners()
+				await new Promise((resolve) => setTimeout(resolve, 10))
+
+				expect(ids(bannerService.getWelcomeBanners())).to.deep.equal(["bnr_welcome_anthropic", "bnr_welcome_everyone"])
+				expect(ids(bannerService.getWelcomeBanners(tabState))).to.deep.equal([
+					"bnr_welcome_openai",
+					"bnr_welcome_everyone",
+				])
+			})
+		})
+
+		it("hides a dismissed banner from every session", async () => {
+			mockStateManagerConfig.apiConfiguration = { actModeApiProvider: "openai" }
+			mockStateManagerConfig.mode = "act"
+			mockStateManagerConfig.dismissedBanners = [{ bannerId: "bnr_openai", dismissedAt: Date.now() }]
+			const tabState = sessionState({ actModeApiProvider: "openai" }, "act")
+
+			mockFetch.resolves(
+				createSuccessResponse({
+					data: {
+						items: [providerBanner("bnr_openai", "top", ["openai"]), providerBanner("bnr_everyone", "top")],
+					},
+				}),
+			)
+
+			await mockFetchForTesting(mockFetch, async () => {
+				const bannerService = BannerService.initialize(mockController)
+				bannerService.getActiveBanners()
+				await new Promise((resolve) => setTimeout(resolve, 10))
+
+				expect(ids(bannerService.getActiveBanners())).to.deep.equal(["bnr_everyone"])
+				expect(ids(bannerService.getActiveBanners(tabState))).to.deep.equal(["bnr_everyone"])
+			})
+		})
+	})
+
 	describe("Invalid or No Banner Rules", () => {
 		it("should handle malformed rules gracefully (fail open)", async () => {
 			const mockResponse = {

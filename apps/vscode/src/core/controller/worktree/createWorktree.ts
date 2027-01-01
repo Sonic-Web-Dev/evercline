@@ -4,6 +4,7 @@ import { getWorkspacePath } from "@utils/path"
 import { telemetryService } from "@/services/telemetry"
 import { Logger } from "@/shared/services/Logger"
 import { Controller } from ".."
+import { getSessionCwd } from "../session-cwd"
 
 /**
  * Creates a new git worktree
@@ -11,8 +12,9 @@ import { Controller } from ".."
  * @param request The request containing path and branch information
  * @returns WorktreeResult with success status and created worktree info
  */
-export async function createWorktree(_controller: Controller, request: CreateWorktreeRequest): Promise<WorktreeResult> {
-	const cwd = await getWorkspacePath()
+export async function createWorktree(controller: Controller, request: CreateWorktreeRequest): Promise<WorktreeResult> {
+	// A session with its own working directory manages the repository in that directory
+	const cwd = getSessionCwd(controller) || (await getWorkspacePath())
 	if (!cwd) {
 		return WorktreeResult.create({
 			success: false,

@@ -37,6 +37,12 @@ export class GrpcRequestRegistry {
 	private activeRequests = new Map<string, RequestInfo>()
 
 	/**
+	 * The session each request was started for, so that the requests of a closed session
+	 * can be cancelled together. Requests started without an owner are not listed.
+	 */
+	private requestOwners = new Map<string, unknown>()
+
+	/**
 	 * Register a new request with its cleanup function
 	 * @param requestId The unique ID of the request
 	 * @param cleanup Function to clean up resources when the request is cancelled
@@ -73,7 +79,44 @@ export class GrpcRequestRegistry {
 			Logger.error(`Error cleaning up request ${requestId}:`, error)
 		}
 		this.activeRequests.delete(requestId)
+		this.requestOwners.delete(requestId)
 		return true
+	}
+
+	/**
+	 * Record which session a request belongs to
+	 * @param requestId The unique ID of the request
+	 * @param owner The session's controller (compared by identity)
+	 */
+	public setRequestOwner(requestId: string, owner: unknown): void {
+		this.requestOwners.set(requestId, owner)
+	}
+
+	/**
+	 * Forget the owner of a request that did not stay open
+	 * @param requestId The unique ID of the request
+	 */
+	public clearRequestOwner(requestId: string): void {
+		this.requestOwners.delete(requestId)
+	}
+
+	/**
+	 * Cancel every request that belongs to a session (called when the session is closed)
+	 * @param owner The session's controller
+	 * @returns The number of requests that were cancelled
+	 */
+	public cancelRequestsForOwner(owner: unknown): number {
+		let cancelledCount = 0
+		for (const [requestId, requestOwner] of Array.from(this.requestOwners.entries())) {
+			if (requestOwner !== owner) {
+				continue
+			}
+			if (this.cancelRequest(requestId)) {
+				cancelledCount++
+			}
+			this.requestOwners.delete(requestId)
+		}
+		return cancelledCount
 	}
 
 	/**

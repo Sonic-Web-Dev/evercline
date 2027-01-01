@@ -135,7 +135,8 @@ export async function updateApiConfiguration(controller: Controller, request: Up
 			controller.stateManager.setSecretsBatch(secrets)
 		}
 		if (Object.keys(options).length > 0) {
-			controller.stateManager.setGlobalStateBatch(options)
+			// An editor tab keeps model options to itself; every other session writes them to global state
+			controller.stateManager.setScopedSettingsBatch(options)
 		}
 
 		// Update the task's API handler if there's an active task

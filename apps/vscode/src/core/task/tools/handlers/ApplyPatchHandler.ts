@@ -159,7 +159,7 @@ export class ApplyPatchHandler implements IFullyManagedTool {
 					tool: PatchClineSayMap[actionType],
 					path: getReadablePath(config.cwd, finalPath),
 					content: rawInput,
-					operationIsLocatedInWorkspace: await isLocatedInWorkspace(finalPath),
+					operationIsLocatedInWorkspace: await isLocatedInWorkspace(finalPath, config.cwd),
 				}),
 				true,
 			)
@@ -258,7 +258,7 @@ export class ApplyPatchHandler implements IFullyManagedTool {
 
 			// Generate summary
 			const changedFiles = Object.keys(commit.changes)
-			const messages = await this.generateChangeSummary(commit.changes)
+			const messages = await this.generateChangeSummary(commit.changes, config.cwd)
 
 			const finalResponses = []
 			const applyResults: Record<string, FileOpsResult> = {}
@@ -681,10 +681,10 @@ export class ApplyPatchHandler implements IFullyManagedTool {
 		}
 	}
 
-	private async generateChangeSummary(changes: Record<string, FileChange>): Promise<ClineSayTool[]> {
+	private async generateChangeSummary(changes: Record<string, FileChange>, cwd?: string): Promise<ClineSayTool[]> {
 		const summaries = await Promise.all(
 			Object.entries(changes).map(async ([file, change]) => {
-				const operationIsLocatedInWorkspace = await isLocatedInWorkspace(file)
+				const operationIsLocatedInWorkspace = await isLocatedInWorkspace(file, cwd)
 				switch (change.type) {
 					case PatchActionType.ADD:
 						return {

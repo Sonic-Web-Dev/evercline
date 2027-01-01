@@ -132,6 +132,9 @@ async function handleStreamingRequest(
 		})
 	}
 
+	// Remember which session started the request, so its open streams are cancelled when the session closes
+	requestRegistry.setRequestOwner(request.request_id, controller)
+
 	try {
 		// Get the service handler from the config
 		const handler = getHandler(request.service, request.method)
@@ -152,6 +155,11 @@ async function handleStreamingRequest(
 				is_streaming: false,
 			},
 		})
+	} finally {
+		// A handler that did not leave the request open has nothing to cancel later
+		if (!requestRegistry.hasRequest(request.request_id)) {
+			requestRegistry.clearRequestOwner(request.request_id)
+		}
 	}
 }
 

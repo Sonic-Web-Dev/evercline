@@ -2,6 +2,7 @@ import { GetTaskHistoryRequest, TaskHistoryArray } from "@shared/proto/cline/tas
 import { Logger } from "@/shared/services/Logger"
 import { arePathsEqual, getWorkspacePath } from "../../../utils/path"
 import { Controller } from ".."
+import { getSessionCwd } from "../session-cwd"
 
 /**
  * Gets filtered task history
@@ -15,7 +16,8 @@ export async function getTaskHistory(controller: Controller, request: GetTaskHis
 
 		// Get task history from global state
 		const taskHistory = controller.stateManager.getGlobalStateKey("taskHistory")
-		const workspacePath = await getWorkspacePath()
+		// For a session with its own working directory, "current workspace" means that directory
+		const workspacePath = getSessionCwd(controller) || (await getWorkspacePath())
 
 		// Apply filters
 		let filteredTasks = taskHistory.filter((item) => {

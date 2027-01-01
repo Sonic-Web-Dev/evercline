@@ -25,12 +25,22 @@ export abstract class DiffViewProvider {
 	protected fileEncoding: string = "utf8"
 	private streamedLines: string[] = []
 	private newContent?: string
+	// Directory that relative paths are resolved against. Unset means the first workspace folder.
+	private workingDirectory?: string
 
 	constructor() {}
 
+	/**
+	 * Sets the directory that edited files are resolved against. A task calls this with its own
+	 * working directory, which differs from the first workspace folder for a session that has its own.
+	 */
+	public setWorkingDirectory(cwd: string | undefined): void {
+		this.workingDirectory = cwd || undefined
+	}
+
 	public async open(relPath: string, options?: { displayPath?: string }): Promise<void> {
 		this.isEditing = true
-		const cwd = await getCwd()
+		const cwd = this.workingDirectory || (await getCwd())
 		const absolutePathResolved = workspaceResolver.resolveWorkspacePath(cwd, relPath, "DiffViewProvider.open.absolutePath")
 		this.absolutePath = typeof absolutePathResolved === "string" ? absolutePathResolved : absolutePathResolved.absolutePath
 		this.relPath = options?.displayPath ?? relPath
@@ -149,7 +159,11 @@ export abstract class DiffViewProvider {
 		const newProblems = getNewDiagnostics(this.preDiagnostics, postDiagnostics)
 		// Only including errors since warnings can be distracting (if user wants to fix warnings they can use the @problems mention)
 		// will be empty string if no errors
-		const problems = await diagnosticsToProblemsString(newProblems, [DiagnosticSeverity.DIAGNOSTIC_ERROR])
+		const problems = await diagnosticsToProblemsString(
+			newProblems,
+			[DiagnosticSeverity.DIAGNOSTIC_ERROR],
+			this.workingDirectory,
+		)
 		return problems
 	}
 

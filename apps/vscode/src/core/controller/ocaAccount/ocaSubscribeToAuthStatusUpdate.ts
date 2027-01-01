@@ -5,10 +5,11 @@ import { Controller } from ".."
 import { StreamingResponseHandler } from "../grpc-handler"
 
 export async function ocaSubscribeToAuthStatusUpdate(
-	_controller: Controller,
+	controller: Controller,
 	request: EmptyRequest,
 	responseStream: StreamingResponseHandler<OcaAuthState>,
 	requestId?: string,
 ): Promise<void> {
-	return OcaAuthService.getInstance().subscribeToAuthStatusUpdate(request, responseStream, requestId)
+	// Pass the subscribing session so its own webview is refreshed on auth changes
+	return OcaAuthService.getInstance().subscribeToAuthStatusUpdate(request, responseStream, requestId, controller)
 }

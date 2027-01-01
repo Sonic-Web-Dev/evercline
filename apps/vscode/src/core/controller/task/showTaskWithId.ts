@@ -23,8 +23,8 @@ export async function showTaskWithId(controller: Controller, request: StringRequ
 			// Always initialize the task with the history item
 			await controller.initTask(undefined, undefined, undefined, historyItem)
 
-			// Send UI update to show the chat view
-			await sendChatButtonClickedEvent()
+			// Send UI update to show the chat view in this session's webview
+			await sendChatButtonClickedEvent(controller)
 
 			// Return task data for gRPC response
 			return TaskResponse.create({
@@ -47,8 +47,8 @@ export async function showTaskWithId(controller: Controller, request: StringRequ
 		// Initialize the task with the fetched item
 		await controller.initTask(undefined, undefined, undefined, fetchedItem)
 
-		// Send UI update to show the chat view
-		await sendChatButtonClickedEvent()
+		// Send UI update to show the chat view in this session's webview
+		await sendChatButtonClickedEvent(controller)
 
 		return TaskResponse.create({
 			id: fetchedItem.id,

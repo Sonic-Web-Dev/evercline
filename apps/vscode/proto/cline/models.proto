@@ -43,6 +43,8 @@ service ModelsService {
   rpc updateApiConfiguration(UpdateApiConfigurationRequestNew) returns (Empty);
   // Updates API configuration with partial values (only updates fields that are explicitly set)
   rpc updateApiConfigurationPartial(UpdateApiConfigurationPartialRequest) returns (Empty);
+  // Drops the model overrides held by the calling session (an editor tab), so it follows the project and global model again
+  rpc resetSessionModelOverrides(EmptyRequest) returns (Empty);
   // Refreshes and returns Groq models
   rpc refreshGroqModelsRpc(EmptyRequest) returns (OpenRouterCompatibleModelInfo);
   // Refreshes and returns Baseten models

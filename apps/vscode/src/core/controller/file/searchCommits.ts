@@ -4,6 +4,7 @@ import { searchCommits as searchCommitsUtil } from "@utils/git"
 import { getWorkspacePath } from "@utils/path"
 import { Logger } from "@/shared/services/Logger"
 import { Controller } from ".."
+import { getSessionCwd } from "../session-cwd"
 
 /**
  * Searches for git commits in the workspace repository
@@ -11,8 +12,9 @@ import { Controller } from ".."
  * @param request The request message containing the search query in the 'value' field
  * @returns GitCommits containing the matching commits
  */
-export async function searchCommits(_controller: Controller, request: StringRequest): Promise<GitCommits> {
-	const cwd = await getWorkspacePath()
+export async function searchCommits(controller: Controller, request: StringRequest): Promise<GitCommits> {
+	// A session with its own working directory searches that directory's repository
+	const cwd = getSessionCwd(controller) || (await getWorkspacePath())
 	if (!cwd) {
 		return GitCommits.create({ commits: [] })
 	}

@@ -63,7 +63,7 @@ export class WriteToFileToolHandler implements IFullyManagedTool {
 					uiHelpers.removeClosingTag(block, block.params.path ? "path" : "absolutePath", relPath),
 				),
 				content: diff || content,
-				operationIsLocatedInWorkspace: await isLocatedInWorkspace(relPath),
+				operationIsLocatedInWorkspace: await isLocatedInWorkspace(relPath, config.cwd),
 				startLineNumbers: matchIndices?.map((idx) =>
 					getLineNumberFromCharIndex(config.services.diffViewProvider.originalContent || "", idx),
 				),
@@ -171,7 +171,7 @@ export class WriteToFileToolHandler implements IFullyManagedTool {
 				tool: fileExists ? "editedExistingFile" : "newFileCreated",
 				path: getReadablePath(config.cwd, relPath),
 				content: diff || content,
-				operationIsLocatedInWorkspace: await isLocatedInWorkspace(relPath),
+				operationIsLocatedInWorkspace: await isLocatedInWorkspace(relPath, config.cwd),
 				startLineNumbers: matchIndices?.map((idx) =>
 					getLineNumberFromCharIndex(config.services.diffViewProvider.originalContent || "", idx),
 				),
@@ -193,7 +193,7 @@ export class WriteToFileToolHandler implements IFullyManagedTool {
 			const completeMessage = JSON.stringify({
 				...sharedMessageProps,
 				content: diff || content,
-				operationIsLocatedInWorkspace: await isLocatedInWorkspace(relPath),
+				operationIsLocatedInWorkspace: await isLocatedInWorkspace(relPath, config.cwd),
 				// ? formatResponse.createPrettyPatch(
 				// 		relPath,
 				// 		this.diffViewProvider.originalContent,

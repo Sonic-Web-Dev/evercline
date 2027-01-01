@@ -45,6 +45,7 @@ import {
 	disposeVscodeCommentReviewController,
 	getVscodeCommentReviewController,
 } from "./hosts/vscode/review/VscodeCommentReviewController"
+import { registerTabSessions } from "./hosts/vscode/tabSessions"
 import { VscodeTerminalManager } from "./hosts/vscode/terminal/VscodeTerminalManager"
 import { VscodeDiffViewProvider } from "./hosts/vscode/VscodeDiffViewProvider"
 import { VscodeWebviewProvider } from "./hosts/vscode/VscodeWebviewProvider"
@@ -129,13 +130,26 @@ export async function activate(context: vscode.ExtensionContext) {
 			const sidebarInstance = WebviewProvider.getInstance()
 			await sidebarInstance.controller.clearTask()
 			await sidebarInstance.controller.postStateToWebview()
-			await sendChatButtonClickedEvent()
+			await sendChatButtonClickedEvent(sidebarInstance.controller)
 		}),
 	)
-	context.subscriptions.push(vscode.commands.registerCommand(commands.McpButton, () => sendMcpButtonClickedEvent()))
-	context.subscriptions.push(vscode.commands.registerCommand(commands.SettingsButton, () => sendSettingsButtonClickedEvent()))
-	context.subscriptions.push(vscode.commands.registerCommand(commands.HistoryButton, () => sendHistoryButtonClickedEvent()))
-	context.subscriptions.push(vscode.commands.registerCommand(commands.WorktreesButton, () => sendWorktreesButtonClickedEvent()))
+	// These buttons live in the sidebar's title bar, so they act on the sidebar session only
+	const sidebarController = () => WebviewProvider.getInstance().controller
+	context.subscriptions.push(
+		vscode.commands.registerCommand(commands.McpButton, () => sendMcpButtonClickedEvent(sidebarController())),
+	)
+	context.subscriptions.push(
+		vscode.commands.registerCommand(commands.SettingsButton, () => sendSettingsButtonClickedEvent(sidebarController())),
+	)
+	context.subscriptions.push(
+		vscode.commands.registerCommand(commands.HistoryButton, () => sendHistoryButtonClickedEvent(sidebarController())),
+	)
+	context.subscriptions.push(
+		vscode.commands.registerCommand(commands.WorktreesButton, () => sendWorktreesButtonClickedEvent(sidebarController())),
+	)
+
+	// Additional sessions in editor tabs, next to the sidebar
+	context.subscriptions.push(...registerTabSessions(context))
 
 	/*
 	We use the text document content provider API to show the left side for diff view by creating a
@@ -219,10 +233,10 @@ export async function activate(context: vscode.ExtensionContext) {
 					// No terminal content was copied (either nothing selected or some error)
 					return
 				}
-				// Ensure the sidebar view is visible but preserve editor focus
-				await showWebview(true)
+				// Ensure the session the user last used is visible but preserve editor focus
+				const targetWebview = await showWebview(true)
 
-				await sendAddToInputEvent(`Terminal output:\n\`\`\`\n${terminalContents}\n\`\`\``)
+				await sendAddToInputEvent(`Terminal output:\n\`\`\`\n${terminalContents}\n\`\`\``, targetWebview.controller)
 
 				Logger.log("addSelectedTerminalOutputToChat", terminalContents, terminal.name)
 			} catch (error) {
@@ -375,7 +389,8 @@ export async function activate(context: vscode.ExtensionContext) {
 
 	context.subscriptions.push(
 		vscode.commands.registerCommand(commands.FocusChatInput, async (preserveEditorFocus = false) => {
-			const webview = WebviewProvider.getInstance() as VscodeWebviewProvider
+			// Focus the session the user last used: an editor tab if one was active, otherwise the sidebar
+			const webview = WebviewProvider.getLastActiveInstance() as VscodeWebviewProvider
 
 			// Show the webview
 			const webviewView = webview.getWebview()
@@ -387,10 +402,12 @@ export async function activate(context: vscode.ExtensionContext) {
 					// Show and force focus (default behavior for explicit focus actions)
 					webviewView.show(true)
 				}
+			} else {
+				webview.getPanel()?.reveal(undefined, preserveEditorFocus)
 			}
 
 			// Send show webview event with preserveEditorFocus flag
-			sendShowWebviewEvent(preserveEditorFocus)
+			sendShowWebviewEvent(preserveEditorFocus, webview.controller)
 			telemetryService.captureButtonClick("command_focusChatInput", webview.controller?.task?.ulid)
 		}),
 	)
@@ -530,10 +547,9 @@ ${ctx.cellJson || "{}"}
 	const unsubSecrets = storageContext.secrets.onDidChange((event) => {
 		if (event.key === "cline:clineAccountId") {
 			const secretValue = storageContext.secrets.get<string>(event.key)
-			const activeWebview = WebviewProvider.getVisibleInstance()
-			const controller = activeWebview?.controller
-
-			const authService = AuthService.getInstance(controller)
+			// The auth service is shared by every session and stays bound to the controller that
+			// owns it, so it is not re-pointed at whichever webview (possibly an editor tab) is visible
+			const authService = AuthService.getInstance()
 			if (secretValue) {
 				if (isClineAccountEnabled()) {
 					// Secret was added or updated - restore auth info (login from another window)
@@ -604,7 +620,8 @@ function setupHostProvider(context: ExtensionContext) {
 
 	const createWebview = () => new VscodeWebviewProvider(context)
 	const createDiffView = () => new VscodeDiffViewProvider()
-	const createCommentReview = () => getVscodeCommentReviewController()
+	// Each session has its own review comments (see VscodeCommentReviewController)
+	const createCommentReview = (sessionId?: string) => getVscodeCommentReviewController(sessionId)
 	const createTerminalManager = () => new VscodeTerminalManager()
 
 	const getCallbackUrl = async (path: string, _preferredPort?: number) => {

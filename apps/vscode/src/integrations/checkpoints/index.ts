@@ -48,6 +48,11 @@ interface CheckpointManagerCallbacks {
 	readonly cancelTask: () => Promise<void>
 	readonly say: SayFunction
 	readonly postStateToWebview: () => Promise<void>
+	/**
+	 * Returns control to the webview of the session that owns this task.
+	 * When omitted, the event is sent to every session.
+	 */
+	readonly relinquishControl?: () => void | Promise<void>
 }
 interface CheckpointManagerInternalState {
 	conversationHistoryDeletedRange?: [number, number]
@@ -104,6 +109,23 @@ export class TaskCheckpointManager implements ICheckpointManager {
 		this.callbacks = Object.freeze(callbacks)
 		this.taskState = services.taskState
 		this.state = { ...initialState }
+	}
+
+	/**
+	 * Tell the webview that a checkpoint operation has finished so it can re-enable its buttons.
+	 */
+	private relinquishControl(): void {
+		if (!this.callbacks.relinquishControl) {
+			void sendRelinquishControlEvent()
+			return
+		}
+		try {
+			void Promise.resolve(this.callbacks.relinquishControl()).catch((error) => {
+				Logger.error(`[TaskCheckpointManager] Failed to relinquish control for task ${this.task.taskId}:`, error)
+			})
+		} catch (error) {
+			Logger.error(`[TaskCheckpointManager] Failed to relinquish control for task ${this.task.taskId}:`, error)
+		}
 	}
 
 	// ============================================================================
@@ -365,7 +387,7 @@ export class TaskCheckpointManager implements ICheckpointManager {
 					checkpointManagerStateUpdate.conversationHistoryDeletedRange = this.state.conversationHistoryDeletedRange
 				}
 			} else {
-				sendRelinquishControlEvent()
+				this.relinquishControl()
 
 				if (this.state.checkpointManagerErrorMessage !== undefined) {
 					checkpointManagerStateUpdate.checkpointManagerErrorMessage = this.state.checkpointManagerErrorMessage
@@ -376,7 +398,7 @@ export class TaskCheckpointManager implements ICheckpointManager {
 		} catch (error) {
 			const errorMessage = error instanceof Error ? error.message : "Unknown error"
 			Logger.error(`[TaskCheckpointManager] Failed to restore checkpoint for task ${this.task.taskId}:`, errorMessage)
-			sendRelinquishControlEvent()
+			this.relinquishControl()
 			return {
 				checkpointManagerErrorMessage: errorMessage,
 			}
@@ -390,7 +412,7 @@ export class TaskCheckpointManager implements ICheckpointManager {
 	 */
 	async presentMultifileDiff(messageTs: number, seeNewChangesSinceLastTaskCompletion: boolean): Promise<void> {
 		const relinquishButton = () => {
-			sendRelinquishControlEvent()
+			this.relinquishControl()
 		}
 
 		try {
@@ -520,6 +542,7 @@ export class TaskCheckpointManager implements ICheckpointManager {
 			const title = seeNewChangesSinceLastTaskCompletion ? "New changes" : "Changes since snapshot"
 			const diffs = changedFiles.map((file) => ({
 				filePath: file.absolutePath,
+				relativePath: file.relativePath,
 				leftContent: file.before,
 				rightContent: file.after,
 			}))

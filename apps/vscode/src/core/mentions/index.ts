@@ -20,12 +20,15 @@ import { getCwd } from "@/utils/path"
 import { FileContextTracker } from "../context/context-tracking/FileContextTracker"
 import type { WorkspaceRootManager } from "../workspace"
 
-export async function openMention(mention?: string): Promise<void> {
+/**
+ * @param baseDir Directory that file mentions are relative to. Defaults to the first workspace folder.
+ */
+export async function openMention(mention?: string, baseDir?: string): Promise<void> {
 	if (!mention) {
 		return
 	}
 
-	const cwd = await getCwd()
+	const cwd = baseDir || (await getCwd())
 	if (!cwd) {
 		return
 	}
@@ -47,8 +50,11 @@ export async function openMention(mention?: string): Promise<void> {
 	}
 }
 
-export async function getFileMentionFromPath(filePath: string) {
-	const cwd = await getCwd()
+/**
+ * @param baseDir Directory the mention is made relative to. Defaults to the first workspace folder.
+ */
+export async function getFileMentionFromPath(filePath: string, baseDir?: string) {
+	const cwd = baseDir || (await getCwd())
 	if (!cwd) {
 		return "@/" + filePath
 	}

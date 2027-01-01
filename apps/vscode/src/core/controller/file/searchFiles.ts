@@ -13,6 +13,7 @@ import { type FsInfo, getFsInfo } from "@utils/fs-info"
 import { getWorkspacePath } from "@utils/path"
 import { Logger } from "@/shared/services/Logger"
 import { Controller } from ".."
+import { getSessionCwd } from "../session-cwd"
 
 // error_reason values surfaced on FileSearchResults; see proto/cline/file.proto.
 const ERROR_REASON_WORKSPACE_UNAVAILABLE = "workspace_unavailable"
@@ -89,8 +90,8 @@ export async function searchFiles(controller: Controller, request: FileSearchReq
 				workspaceHint,
 			)
 		} else {
-			// Legacy single workspace search
-			const workspacePath = await getWorkspacePath()
+			// Legacy single workspace search, in the session's own working directory when it has one
+			const workspacePath = getSessionCwd(controller) || (await getWorkspacePath())
 
 			if (!workspacePath) {
 				Logger.error("Error in searchFiles: No workspace path available")

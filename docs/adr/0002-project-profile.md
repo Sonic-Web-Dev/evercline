@@ -70,8 +70,13 @@ the profile and watches it with chokidar (live reload, same pattern as the
 taskHistory watcher). The settings precedence becomes:
 
 ```
-remote config > project profile > session override > task settings > global
+remote config > editor tab override > project profile > session override > task settings > global
 ```
+
+The editor tab override was added with editor tab sessions (see
+[Editor Tab Sessions](../editor-tab-sessions.md)). It holds the model settings
+picked in one editor tab's settings and applies to that tab only. The sidebar,
+CLI, and SDK have no such layer and still follow the project profile.
 
 Because `getApiConfiguration()` is the single source for `buildApiHandler()`
 across VS Code, CLI, and SDK, the model override applies to all surfaces with
@@ -110,6 +115,10 @@ no per-surface code.
 
 - Projects can pin model/provider/region in git; the webview settings UI shows
   effective values (profile wins silently in v1 — no editor UI, by decision).
+  Exception: a model picked in an editor tab's settings overrides the pin for
+  that tab, per setting, so pinned settings the tab did not change still apply
+  (see [Editor Tab Sessions](../editor-tab-sessions.md)). Remote config still
+  outranks the tab.
 - Known secret keys (API keys, tokens — anything in `SecretKeys`) are rejected
   at load, so the committed file cannot override the local secrets store. This
   does not prevent a user from pasting a sensitive value into a non-secret

@@ -1,10 +1,10 @@
 import { Empty, EmptyRequest } from "@shared/proto/cline/common"
-import { Logger } from "@/shared/services/Logger"
 import { getRequestRegistry, StreamingResponseHandler } from "../grpc-handler"
 import { Controller } from "../index"
+import { SessionSubscriptions } from "../session-subscriptions"
 
-// Keep track of active mcpButtonClicked subscriptions
-const activeMcpButtonClickedSubscriptions = new Set<StreamingResponseHandler<Empty>>()
+// Keep track of active mcpButtonClicked subscriptions, grouped by the session that opened them
+const activeMcpButtonClickedSubscriptions = new SessionSubscriptions<Empty>("mcpButtonClicked")
 
 /**
  * Subscribe to mcpButtonClicked events
@@ -14,18 +14,13 @@ const activeMcpButtonClickedSubscriptions = new Set<StreamingResponseHandler<Emp
  * @param requestId The ID of the request (passed by the gRPC handler)
  */
 export async function subscribeToMcpButtonClicked(
-	_controller: Controller,
+	controller: Controller,
 	_request: EmptyRequest,
 	responseStream: StreamingResponseHandler<Empty>,
 	requestId?: string,
 ): Promise<void> {
-	// Add this subscription to the active subscriptions
-	activeMcpButtonClickedSubscriptions.add(responseStream)
-
-	// Register cleanup when the connection is closed
-	const cleanup = () => {
-		activeMcpButtonClickedSubscriptions.delete(responseStream)
-	}
+	// Add this subscription to the active subscriptions; cleanup runs when the connection is closed
+	const cleanup = activeMcpButtonClickedSubscriptions.add(controller, responseStream)
 
 	// Register the cleanup function with the request registry if we have a requestId
 	if (requestId) {
@@ -34,23 +29,16 @@ export async function subscribeToMcpButtonClicked(
 }
 
 /**
- * Send a mcpButtonClicked event to all active subscribers
+ * Remove every mcpButtonClicked subscription held by a controller (called when its session is disposed)
  */
-export async function sendMcpButtonClickedEvent(): Promise<void> {
-	// Send the event to all active subscribers
-	const promises = Array.from(activeMcpButtonClickedSubscriptions).map(async (responseStream) => {
-		try {
-			const event = Empty.create({})
-			await responseStream(
-				event,
-				false, // Not the last message
-			)
-		} catch (error) {
-			Logger.error("Error sending mcpButtonClicked event:", error)
-			// Remove the subscription if there was an error
-			activeMcpButtonClickedSubscriptions.delete(responseStream)
-		}
-	})
+export function removeMcpButtonClickedSubscriptions(controller: Controller): void {
+	activeMcpButtonClickedSubscriptions.removeController(controller)
+}
 
-	await Promise.all(promises)
+/**
+ * Send a mcpButtonClicked event to a session's subscribers
+ * @param controller The session whose webview should show the MCP view; omit to send to every session
+ */
+export async function sendMcpButtonClickedEvent(controller?: Controller): Promise<void> {
+	await activeMcpButtonClickedSubscriptions.send(Empty.create({}), controller)
 }

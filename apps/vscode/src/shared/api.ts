@@ -51,6 +51,7 @@ export interface ApiHandlerOptions extends Partial<ApiHandlerSettings> {
 	ulid?: string // Used to identify the task in API requests
 	projectId?: string // Project identifier from <workspace>/.evercline/project.json, used for per-project usage attribution
 	projectMeta?: Record<string, string> // Free-form project metadata attached to provider requests that support it (e.g. Bedrock requestMetadata)
+	cwd?: string // Working directory of the session that owns the handler, when it has its own. Used by providers that run a local process (Claude Code)
 	onRetryAttempt?: (attempt: number, maxRetries: number, delay: number, error: any) => void // Callback function
 }
 

@@ -6,6 +6,7 @@ import { RefreshedRules } from "@shared/proto/cline/file"
 import { Logger } from "@/shared/services/Logger"
 import { getCwd, getDesktopDir } from "@/utils/path"
 import type { Controller } from "../index"
+import { getSessionCwd } from "../session-cwd"
 
 /**
  * Refreshes all rule toggles (Cline, External, and Workflows)
@@ -15,7 +16,8 @@ import type { Controller } from "../index"
  */
 export async function refreshRules(controller: Controller, _request: EmptyRequest): Promise<RefreshedRules> {
 	try {
-		const cwd = await getCwd(getDesktopDir())
+		// A session with its own working directory lists that directory's rules
+		const cwd = getSessionCwd(controller) || (await getCwd(getDesktopDir()))
 		const { globalToggles, localToggles } = await refreshClineRulesToggles(controller, cwd)
 		const { cursorLocalToggles, windsurfLocalToggles, agentsLocalToggles } = await refreshExternalRulesToggles(
 			controller,

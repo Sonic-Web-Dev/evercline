@@ -7,6 +7,7 @@ import SettingsView from "./components/settings/SettingsView"
 import WelcomeView from "./components/welcome/WelcomeView"
 import WorktreesView from "./components/worktrees/WorktreesView"
 import { useExtensionState } from "./context/ExtensionStateContext"
+import { useReportWebviewFocus } from "./hooks/useReportWebviewFocus"
 import { Providers } from "./Providers"
 import { UiServiceClient } from "./services/grpc-client"
 
@@ -31,6 +32,9 @@ const AppContent = () => {
 		hideWorktrees,
 		hideAnnouncement,
 	} = useExtensionState()
+
+	// The extension routes "current session" commands to the session the user focused last
+	useReportWebviewFocus()
 
 	const showUpdateAnnouncementModal = useCallback(() => {
 		setShowAnnouncement(true)

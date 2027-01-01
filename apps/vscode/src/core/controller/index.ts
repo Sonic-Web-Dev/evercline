@@ -13,8 +13,9 @@ import type { ChatContent } from "@shared/ChatContent"
 import type { ExtensionState, Platform } from "@shared/ExtensionMessage"
 import type { HistoryItem } from "@shared/HistoryItem"
 import type { McpMarketplaceCatalog, McpMarketplaceItem } from "@shared/mcp"
-import { type Settings } from "@shared/storage/state-keys"
+import { ApiHandlerSettingsKeys, type Settings, type SettingsKey } from "@shared/storage/state-keys"
 import type { Mode } from "@shared/storage/types"
+import { TAB_RESTORE_STATE_VERSION, type TabRestoreState } from "@shared/TabRestoreState"
 import type { TelemetrySetting } from "@shared/TelemetrySetting"
 import type { UserInfo } from "@shared/UserInfo"
 import { fileExistsAtPath } from "@utils/fs"
@@ -54,18 +55,48 @@ import { fetchRemoteConfig } from "../storage/remote-config/fetch"
 import { clearRemoteConfig } from "../storage/remote-config/utils"
 import { type PersistenceErrorEvent, StateManager } from "../storage/StateManager"
 import { Task } from "../task"
+import { getRequestRegistry } from "./grpc-handler"
 import { sendMcpMarketplaceCatalogEvent } from "./mcp/subscribeToMcpMarketplaceCatalog"
 import { getClineOnboardingModels } from "./models/getClineOnboardingModels"
 import { appendClineStealthModels } from "./models/refreshOpenRouterModels"
 import { checkCliInstallation } from "./state/checkCliInstallation"
-import { sendStateUpdate } from "./state/subscribeToState"
-import { sendChatButtonClickedEvent } from "./ui/subscribeToChatButtonClicked"
+import { removeStateSubscriptions, sendStateUpdate } from "./state/subscribeToState"
+import { removeAddToInputSubscriptions } from "./ui/subscribeToAddToInput"
+import { removeChatButtonClickedSubscriptions, sendChatButtonClickedEvent } from "./ui/subscribeToChatButtonClicked"
+import { removeHistoryButtonClickedSubscriptions } from "./ui/subscribeToHistoryButtonClicked"
+import { removeMcpButtonClickedSubscriptions } from "./ui/subscribeToMcpButtonClicked"
+import { removePartialMessageSubscriptions } from "./ui/subscribeToPartialMessage"
+import { removeRelinquishControlSubscriptions } from "./ui/subscribeToRelinquishControl"
+import { removeSettingsButtonClickedSubscriptions } from "./ui/subscribeToSettingsButtonClicked"
+import { removeShowWebviewSubscriptions } from "./ui/subscribeToShowWebview"
+import { removeWorktreesButtonClickedSubscriptions } from "./ui/subscribeToWorktreesButtonClicked"
 
 /*
 https://github.com/microsoft/vscode-webview-ui-toolkit-samples/blob/main/default/weather-webview/src/providers/WeatherViewProvider.ts
 
 https://github.com/KumarVariable/vscode-extension-sidebar-html/blob/master/src/customSidebarViewProvider.ts
 */
+
+export interface ControllerSessionOptions {
+	/** Identifier of the session this controller serves. Omitted for a standalone controller (CLI, tests). */
+	sessionId?: string
+	/**
+	 * "tab" is an additional session in an editor tab: it keeps its own Plan/Act mode, model
+	 * selection and task settings. Anything else writes global state, as a standalone controller does.
+	 */
+	kind?: "primary" | "tab"
+	/**
+	 * Controller that owns the process-wide services (MCP hub, auth). When set, this controller
+	 * uses that controller's services instead of creating and binding its own, and does not dispose them.
+	 */
+	sharedServicesOwner?: Controller
+	/**
+	 * Working directory of a tab session that does not follow the window's workspace. Its tasks run
+	 * in this directory. Omitted, the session works in the workspace like the primary session does.
+	 * Only used for kind "tab".
+	 */
+	cwd?: string
+}
 
 export class Controller {
 	task?: Task
@@ -95,6 +126,19 @@ export class Controller {
 	ocaAuthService: OcaAuthService
 	readonly stateManager: StateManager
 
+	/** Session this controller serves, when it was created for one. */
+	readonly sessionId?: string
+	/** Set when this controller borrows the MCP hub and auth services from another controller. */
+	private readonly sharedServicesOwner?: Controller
+	/** Session scope in StateManager to release on dispose (tab sessions only). */
+	private scopedSessionId?: string
+	/** Working directory of a tab session that has its own. Unset means the window's workspace. */
+	private readonly sessionCwd?: string
+	private unregisterStateCallbacks?: () => void
+	private unregisterBannerSession?: () => void
+	/** Value of StateManager.getSharedSettingsVersion() when this session last started sending its state. */
+	private postedSharedSettingsVersion?: number
+
 	// NEW: Add workspace manager (optional initially)
 	private workspaceManager?: WorkspaceRootManager
 	private backgroundCommandRunning = false
@@ -115,6 +159,7 @@ export class Controller {
 				this.workspaceManager = await setupWorkspaceManager({
 					stateManager: this.stateManager,
 					detectRoots: detectWorkspaceRoots,
+					sessionCwd: this.sessionCwd,
 				})
 			} catch (error) {
 				Logger.error("[Controller] Failed to initialize workspace manager:", error)
@@ -129,6 +174,14 @@ export class Controller {
 	}
 
 	/**
+	 * Working directory of this session when it has its own, otherwise undefined: the session then
+	 * works in the window's workspace, which callers resolve the way they always have.
+	 */
+	getSessionCwd(): string | undefined {
+		return this.sessionCwd
+	}
+
+	/**
 	 * Starts the periodic remote config fetching timer
 	 * Fetches immediately and then every hour
 	 */
@@ -139,11 +192,43 @@ export class Controller {
 		this.remoteConfigTimer = setInterval(() => fetchRemoteConfig(this), 3600000) // 1 hour
 	}
 
-	constructor(readonly context: ClineExtensionContext) {
-		Session.reset() // Reset session on controller initialization
+	constructor(
+		readonly context: ClineExtensionContext,
+		options: ControllerSessionOptions = {},
+	) {
+		const isTabSession = options.kind === "tab"
+		if (isTabSession && !options.sessionId) {
+			throw new Error("A tab session controller requires a sessionId")
+		}
+		this.sessionId = options.sessionId
+		this.sharedServicesOwner = options.sharedServicesOwner
+		// The primary session follows the window's workspace, so only a tab can have its own directory
+		this.sessionCwd = isTabSession ? options.cwd || undefined : undefined
+
+		// The usage session is process-wide. An editor tab opened next to the sidebar must not reset it.
+		if (!isTabSession) {
+			Session.reset() // Reset session on controller initialization
+		}
 		PromptRegistry.getInstance() // Ensure prompts and tools are registered
-		this.stateManager = StateManager.get()
-		StateManager.get().registerCallbacks({
+		if (isTabSession && options.sessionId) {
+			// A tab keeps its own mode, model selection and task settings. It starts with a copy of
+			// the model settings the sidebar has at that moment; later changes in the sidebar do not
+			// reach it. With its own working directory it also keeps its own rule, workflow and skill
+			// toggles: the workspace's toggles list the workspace's files, and refreshing them for
+			// another directory drops them.
+			this.stateManager = StateManager.get().forSession(options.sessionId, {
+				isolated: true,
+				ownModelSettings: true,
+				ownWorkspaceToggles: this.sessionCwd !== undefined,
+				cwd: this.sessionCwd,
+			})
+			this.scopedSessionId = options.sessionId
+		} else {
+			// Standalone and primary controllers use the shared instance, because code that calls
+			// StateManager.get() directly resolves settings against it
+			this.stateManager = StateManager.get()
+		}
+		this.unregisterStateCallbacks = StateManager.get().registerCallbacks({
 			onPersistenceError: async ({ error }: PersistenceErrorEvent) => {
 				// Just log - don't call reInitialize() (that sets isInitialized=false which
 				// breaks running tasks) and don't show a warning (data is safe in memory
@@ -161,10 +246,32 @@ export class Controller {
 				}
 				await this.postStateToWebview()
 			},
+			onSharedSettingsChange: async (event) => {
+				// A session refreshes only itself after it changes a setting. When another session
+				// changed one this session inherits (the sidebar picked the model an editor tab
+				// follows), this session has to pick the new value up as well.
+				if (event.affects(this.stateManager.getSessionId())) {
+					await this.refreshAfterSharedSettingsChange(event.keys)
+				}
+			},
 		})
+		this.accountService = ClineAccountService.getInstance()
+
+		const owner = this.sharedServicesOwner
+		if (owner) {
+			// Auth, banners and MCP connections exist once per process and stay bound to the
+			// controller that owns them. This session uses them without taking them over,
+			// and skips the once-per-process startup work below.
+			this.authService = owner.authService
+			this.ocaAuthService = owner.ocaAuthService
+			this.mcpHub = owner.mcpHub
+			this.unregisterBannerSession = BannerService.get().addSession(this)
+			Logger.log(`[Controller] Session ${this.sessionId} instantiated with shared services`)
+			return
+		}
+
 		this.authService = AuthService.getInstance(this)
 		this.ocaAuthService = OcaAuthService.initialize(this)
-		this.accountService = ClineAccountService.getInstance()
 		BannerService.initialize(this)
 
 		// EverCline: the Cline account backend is not operated for this
@@ -207,8 +314,42 @@ export class Controller {
 			this.remoteConfigTimer = undefined
 		}
 
+		// Stop sending state before the task is cleared. An editor tab's webview saves what each
+		// state update tells it to restore, and an update sent while the session is being closed
+		// could replace the task it saved with none.
+		removeStateSubscriptions(this)
+
 		await this.clearTask()
-		await this.mcpHub.dispose()
+
+		// Stop delivering state changes and events to this session
+		this.unregisterStateCallbacks?.()
+		this.unregisterStateCallbacks = undefined
+		this.unregisterBannerSession?.()
+		this.unregisterBannerSession = undefined
+		// Cancel the streams this session's webview left open (models, MCP servers, auth, checkpoints, ...)
+		getRequestRegistry().cancelRequestsForOwner(this)
+		removeStateSubscriptions(this)
+		removePartialMessageSubscriptions(this)
+		removeChatButtonClickedSubscriptions(this)
+		removeMcpButtonClickedSubscriptions(this)
+		removeSettingsButtonClickedSubscriptions(this)
+		removeHistoryButtonClickedSubscriptions(this)
+		removeWorktreesButtonClickedSubscriptions(this)
+		removeAddToInputSubscriptions(this)
+		removeShowWebviewSubscriptions(this)
+		removeRelinquishControlSubscriptions(this)
+
+		try {
+			// A session that borrows the MCP hub leaves it running for its owner
+			if (!this.sharedServicesOwner) {
+				await this.mcpHub.dispose()
+			}
+		} finally {
+			if (this.scopedSessionId) {
+				await StateManager.get().disposeSession(this.scopedSessionId)
+				this.scopedSessionId = undefined
+			}
+		}
 
 		Logger.error("Controller disposed")
 	}
@@ -306,9 +447,11 @@ export class Controller {
 		}
 
 		// Initialize and persist the workspace manager (multi-root or single-root) with telemetry + fallback
+		// A session with its own working directory gets a manager whose only root is that directory
 		this.workspaceManager = await setupWorkspaceManager({
 			stateManager: this.stateManager,
 			detectRoots: detectWorkspaceRoots,
+			sessionCwd: this.sessionCwd,
 		})
 
 		const cwd = this.workspaceManager?.getPrimaryRoot()?.path || (await getCwd(getDesktopDir()))
@@ -388,6 +531,40 @@ export class Controller {
 		}
 	}
 
+	/**
+	 * Bring an editor tab back to where it was before the window reloaded: its own mode and model
+	 * settings, and the task it had open. The task is loaded from history, so one that was running
+	 * comes back stopped and waits for the user to resume it.
+	 *
+	 * Call this before the tab's webview is attached, so the first state it receives is the restored one.
+	 * Does nothing for a session that is not an editor tab.
+	 */
+	async restoreTabSession(restore: Pick<TabRestoreState, "taskId" | "overrides" | "modelSettingsComplete">): Promise<void> {
+		if (!this.scopedSessionId) {
+			return
+		}
+		// State saved before tabs kept a full copy of their model settings holds only what differed
+		// from the sidebar. The rest is then taken from the sidebar once, here.
+		this.stateManager.replaceScopeOverrides(restore.overrides, restore.modelSettingsComplete === true)
+
+		if (!restore.taskId) {
+			return
+		}
+		// Looked up directly rather than through getTaskWithId(), which removes a task from history
+		// when its files are missing. A tab that cannot find its task just starts empty.
+		const historyItem = this.stateManager.getGlobalStateKey("taskHistory").find((item) => item.id === restore.taskId)
+		if (!historyItem) {
+			Logger.log(`[Controller] Task ${restore.taskId} of restored session ${this.sessionId} is no longer in history`)
+			return
+		}
+		try {
+			await this.initTask(undefined, undefined, undefined, historyItem)
+		} catch (error) {
+			// The tab is still usable without its previous task
+			Logger.error(`[Controller] Failed to reopen task ${restore.taskId} in restored session ${this.sessionId}:`, error)
+		}
+	}
+
 	async updateTelemetrySetting(telemetrySetting: TelemetrySetting) {
 		// Get previous setting to detect state changes
 		const previousSetting = this.stateManager.getGlobalSettingsKey("telemetrySetting")
@@ -413,8 +590,8 @@ export class Controller {
 	async toggleActModeForYoloMode(): Promise<boolean> {
 		const modeToSwitchTo: Mode = "act"
 
-		// Switch to act mode
-		this.stateManager.setGlobalState("mode", modeToSwitchTo)
+		// Switch to act mode (for this session only when it is an editor tab)
+		this.stateManager.setScopedSetting("mode", modeToSwitchTo)
 
 		// Update API handler with new mode (buildApiHandler now selects provider based on mode)
 		if (this.task) {
@@ -436,8 +613,8 @@ export class Controller {
 		const respondingAsk = respondingTask?.getPendingAskIdentity("plan_mode_respond")
 		const didSwitchToActMode = modeToSwitchTo === "act"
 
-		// Store mode to global state
-		this.stateManager.setGlobalState("mode", modeToSwitchTo)
+		// Store the mode: in global state, or for this session only when it is an editor tab
+		this.stateManager.setScopedSetting("mode", modeToSwitchTo)
 
 		// Capture mode switch telemetry | Capture regardless of if we know the taskId
 		telemetryService.captureModeSwitch(this.task?.ulid ?? "0", modeToSwitchTo)
@@ -724,7 +901,7 @@ export class Controller {
 	}
 
 	async handleTaskCreation(prompt: string) {
-		await sendChatButtonClickedEvent()
+		await sendChatButtonClickedEvent(this)
 		await this.initTask(prompt)
 	}
 
@@ -931,8 +1108,28 @@ export class Controller {
 	}
 
 	async postStateToWebview() {
+		// Read before the state is built: a setting changed while it is being built needs another update
+		this.postedSharedSettingsVersion = this.stateManager.getSharedSettingsVersion?.()
 		const state = await this.getStateToPostToWebview()
-		await sendStateUpdate(state)
+		// Only this session's webview receives its state
+		await sendStateUpdate(state, this)
+	}
+
+	/**
+	 * Apply a change to settings this session inherits from global state, made by any session.
+	 * The session's own overrides are untouched: they still outrank the inherited values.
+	 */
+	private async refreshAfterSharedSettingsChange(keys: ReadonlySet<SettingsKey>): Promise<void> {
+		// A running task keeps its API handler until it is rebuilt, so it would keep using the old model
+		const changesApiHandler = keys.has("mode") || ApiHandlerSettingsKeys.some((key) => keys.has(key))
+		if (this.task && changesApiHandler) {
+			const currentMode = this.stateManager.getGlobalSettingsKey("mode")
+			this.task.api = buildApiHandler({ ...this.stateManager.getApiConfiguration(), ulid: this.task.ulid }, currentMode)
+		}
+		// The session that made the change has already sent its state with the new values
+		if (this.postedSharedSettingsVersion !== this.stateManager.getSharedSettingsVersion?.()) {
+			await this.postStateToWebview()
+		}
 	}
 
 	async getStateToPostToWebview(): Promise<ExtensionState> {
@@ -1006,12 +1203,30 @@ export class Controller {
 		const version = ExtensionRegistryInfo.version
 		const clineConfig = ClineEnv.config()
 		const environment = clineConfig.environment
-		const banners = BannerService.get().getActiveBanners() ?? []
-		const welcomeBanners = BannerService.get().getWelcomeBanners() ?? []
+		// Provider-targeted banners follow this session's provider and mode, not the sidebar's
+		const banners = BannerService.get().getActiveBanners(this.stateManager) ?? []
+		const welcomeBanners = BannerService.get().getWelcomeBanners(this.stateManager) ?? []
 
 		// Check OpenAI Codex authentication status
 		const { openAiCodexOAuthManager } = await import("@/integrations/openai-codex/oauth")
 		const openAiCodexIsAuthenticated = await openAiCodexOAuthManager.isAuthenticated()
+
+		// Only an editor tab holds model overrides of its own; the webview uses these to offer a reset
+		const isTabSession = this.scopedSessionId !== undefined
+		const modelSettingsKeys = new Set<string>(ApiHandlerSettingsKeys)
+		const sessionOverrides = isTabSession ? this.stateManager.getScopeOverrides() : {}
+		const sessionModelOverrideKeys = Object.keys(sessionOverrides).filter((key) => modelSettingsKeys.has(key))
+		// What the tab's webview keeps so the tab can be restored after a window reload
+		const tabRestoreState: TabRestoreState | undefined = this.scopedSessionId
+			? {
+					version: TAB_RESTORE_STATE_VERSION,
+					sessionId: this.scopedSessionId,
+					taskId: this.task?.taskId,
+					overrides: sessionOverrides,
+					...(this.stateManager.hasOwnModelSettings?.() ? { modelSettingsComplete: true } : {}),
+					...(this.sessionCwd ? { cwd: this.sessionCwd } : {}),
+				}
+			: undefined
 
 		return {
 			version,
@@ -1098,6 +1313,9 @@ export class Controller {
 			banners,
 			welcomeBanners,
 			openAiCodexIsAuthenticated,
+			isTabSession,
+			sessionModelOverrideKeys,
+			tabRestoreState,
 		}
 	}
 
